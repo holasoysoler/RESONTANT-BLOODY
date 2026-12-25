@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: MIT
+// ffmpeg assembly of the demo videos:
+//   song:    background PNG + stage mp4 + WAV -> resonant_body_autopilot.mp4
+//   ambient: VHS overlays, base pass, VHS degradation -> resonant_body_ambient_vhs.mp4
+namespace demo
+
+const MONO: str = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+const MONOB: str = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
+const SANSB: str = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+const TMP_DIR: str = "/tmp/elements-rea"
+
+fn add_filter(mut chain: str, mut first: bool, f: str) {
+    if !first { chain.push(",") }
+    chain.push(f)
+    first = false
+}
+
+fn push_i(mut s: str, x: i64) {
+    std.text.push_i64(mut s, x)
+}
+
+fn push_enable(mut s: str, a: f64, b: f64) {
+    s.push("between(t,")
+    s.push(std.text.fmt_f64_fixed(a, 6u64))
+    s.push(",")
+    s.push(std.text.fmt_f64_fixed(b, 6u64))
+    s.push(")")
+}
+
+// Build a drawtext filter in a fresh string and append it.
+fn add_dtext(
+    mut chain: str,
+    mut first: bool,
+    font: str,
+    text: str,
+    size: i32,
+    color: str,
+    x_expr: str,
+    y: i32,
+) {
+    let f = ""
+    f.push("drawtext=fontfile=")
+    f.push(font)
+    f.push(":text='")
+    f.push(text)
+    f.push("':fontsize=")
+    push_i(mut f, size.to_i64())
+    f.push(":fontcolor=")
+    f.push(color)
+    f.push(":x=")
+    f.push(x_expr)
+    f.push(":y=")
+    push_i(mut f, y.to_i64())
+    add_filter(mut chain, mut first, f)
+}
+
+fn add_dtext_enable(
+    mut chain: str,
+    mut first: bool,
+    font: str,
+    text: str,
+    size: i32,
+    color: str,
+    x_expr: str,
+    y: i32,
+    a: f64,
+    b: f64,
+) {
+    let f = ""
+    f.push("drawtext=fontfile=")
+    f.push(font)
+    f.push(":text='")
+    f.push(text)
+    f.push("':fontsize=")
+    push_i(mut f, size.to_i64())
+    f.push(":fontcolor=")
+    f.push(color)
+    f.push(":x=")
+    f.push(x_expr)
+    f.push(":y=")
+    push_i(mut f, y.to_i64())
+    f.push(":enable='")
+    push_enable(mut f, a, b)
+    f.push("'")
+    add_filter(mut chain, mut first, f)
+}
+
+fn add_section_chain(
+    mut chain: str,
+    mut first: bool,
+    name: str,
+    a: f64,
+    b: f64,
+    color: str,
+    desc: str,
+    dur: f64,
+) {
+    let xa = 36.0 + (a / dur) * (1244.0 - 36.0)
+    let xb = 36.0 + (b / dur) * (1244.0 - 36.0)
+    let bx = js_round_i32(xa) + 1
+    let bw_raw = js_round_i32(xb) - 2 - bx
+    let bw = if bw_raw > 8 { bw_raw } else { 8 }
+
+    let f = ""
+    f.push("drawbox=x=")
+    push_i(mut f, bx.to_i64())
+    f.push(":y=668:w=")
+    push_i(mut f, bw.to_i64())
+    f.push(":h=38:color=")
+    f.push(color)
+    f.push("@0.95:t=2:enable='")
+    push_enable(mut f, a, b)
+    f.push("'")
+    add_filter(mut chain, mut first, f)
+
+    let fx = ""
+    push_i(mut fx, (bx + 11).to_i64())
+    add_dtext_enable(mut chain, mut first, MONOB, name, 12, color, fx, 680, a, b)
+    add_dtext_enable(mut chain, mut first, MONO, desc, 12, "0xC8DCD2", "390", 640, a, b)
+}
+
+fn add_section_labels(mut chain: str, mut first: bool, name: str, a: f64, dur: f64) {
+    let xa = 36.0 + (a / dur) * (1244.0 - 36.0)
+    let x = js_round_i32(xa + 12.0)
+    let fx = ""
+    push_i(mut fx, x.to_i64())
+    add_dtext(mut chain, mut first, MONOB, name, 12, "0x879B91", fx, 680)
+}
+
+fn build_song_filter_text() -> str {
+    let bar: f64 = 4.0 * 60.0 / 110.0
+    let dur: f64 = 56.0
+    let s = ""
+    s.push("[0:v][1:v]overlay=160:82:format=auto:shortest=1[base];[base]")
+    let first = true
+    add_section_chain(mut s, mut first, "INTRO", 0.0, 4.0 * bar, "0xFF9A3C", "sparse mallet theme / pad chords / soft pulse", dur)
+    add_section_chain(mut s, mut first, "VERSE", 4.0 * bar, 12.0 * bar, "0x35C9B0", "modal pluck lead / moving bass / snare enters", dur)
+    add_section_chain(mut s, mut first, "CHORUS", 12.0 * bar, 20.0 * bar, "0x69A9E8", "string-model lead / arp / 5-string pad / 16th hats", dur)
+    add_section_chain(mut s, mut first, "OUTRO", 20.0 * bar, 24.0 * bar, "0xE85D8A", "reprise / long final Dm / wide space", dur)
+    add_section_chain(mut s, mut first, "TAIL", 24.0 * bar, dur, "0x8B9A90", "string and reverb ring-out", dur)
+    // Static background text (baked into the PNG in the original Python version)
+    add_dtext(mut s, mut first, SANSB, "RESONANT BODY", 34, "0xEDE9DF", "36", 18)
+    add_dtext(mut s, mut first, MONO, "AI PERFORMANCE  ·  REAL RESONANT BODY FIRMWARE STAGE  ·  ORIGINAL COMPOSITION", 12, "0x7DA596", "38", 58)
+    add_dtext(mut s, mut first, MONOB, "AI IN CONTROL", 13, "0x87FFCD", "1052", 31)
+    add_dtext(mut s, mut first, MONOB, "RESONANT BODY // AUTOPILOT", 13, "0xFFD27A", "36", 640)
+    add_dtext(mut s, mut first, MONO, "110 BPM · D MINOR · 4/4 · 24 BARS", 11, "0x8B9A90", "1244-text_w", 640)
+    add_section_labels(mut s, mut first, "INTRO", 0.0, dur)
+    add_section_labels(mut s, mut first, "VERSE", 4.0 * bar, dur)
+    add_section_labels(mut s, mut first, "CHORUS", 12.0 * bar, dur)
+    add_section_labels(mut s, mut first, "OUTRO", 20.0 * bar, dur)
+    add_section_labels(mut s, mut first, "TAIL", 24.0 * bar, dur)
+    // Performance clock (ends the chain with [vout])
+    let clock = ""
+    clock.push("drawtext=fontfile=")
+    clock.push(MONOB)
+    clock.push(":text='AI PERFORMANCE %{pts\\:hms}':fontsize=14:fontcolor=0x9FE8D8:x=690:y=30")
+    if !first { s.push(",") }
+    s.push(clock)
+    s.push("[vout]")
+    s
+}
+
+fn build_ambient_base_filter_text() -> str {
+    let dur: f64 = 60.0
+    let s = ""
+    s.push("[0:v][1:v]overlay=160:82:format=auto:shortest=1[base];[base]")
+    let first = true
+    add_section_chain(mut s, mut first, "DRIFT I", 0.0, 15.0, "0x35C9B0", "bowed drone / low wind / sparse plucks", dur)
+    add_section_chain(mut s, mut first, "DRIFT II", 15.0, 30.0, "0x69A9E8", "wind layers / string plucks / feedback rises", dur)
+    add_section_chain(mut s, mut first, "DRIFT III", 30.0, 45.0, "0xFF9A3C", "reverb freeze / high wind / grain bursts", dur)
+    add_section_chain(mut s, mut first, "DISSOLVE", 45.0, 60.0, "0xE85D8A", "freeze release / long tail / ring-out", dur)
+    add_dtext(mut s, mut first, SANSB, "RESONANT BODY", 34, "0xEDE9DF", "36", 18)
+    add_dtext(mut s, mut first, MONO, "GENERATIVE AMBIENT  ·  REAL RESONANT BODY FIRMWARE STAGE  ·  SEED 20261224", 12, "0x7DA596", "38", 58)
+    add_dtext(mut s, mut first, MONOB, "AI IN CONTROL", 13, "0x87FFCD", "1052", 31)
+    add_dtext(mut s, mut first, MONOB, "RESONANT BODY // AMBIENT FEEDBACK", 13, "0xFFD27A", "36", 640)
+    add_dtext(mut s, mut first, MONO, "60 S · FREE TIME · GENERATIVE · SEED 20261224", 11, "0x8B9A90", "1244-text_w", 640)
+    add_section_labels(mut s, mut first, "DRIFT I", 0.0, dur)
+    add_section_labels(mut s, mut first, "DRIFT II", 15.0, dur)
+    add_section_labels(mut s, mut first, "DRIFT III", 30.0, dur)
+    add_section_labels(mut s, mut first, "DISSOLVE", 45.0, dur)
+    let clock = ""
+    clock.push("drawtext=fontfile=")
+    clock.push(MONOB)
+    clock.push(":text='AI PERFORMANCE %{pts\\:hms}':fontsize=14:fontcolor=0x9FE8D8:x=690:y=30")
+    if !first { s.push(",") }
+    s.push(clock)
+    s.push("[vout]")
+    s
+}
+
+fn build_ambient_vhs_filter_text() -> str {
+    let s = ""
+    s.push("[0:v]scale=800:450:flags=bilinear,gblur=sigma=0.28,scale=1280:720:flags=bilinear,format=yuv420p,chromashift=cbh=2:cbv=1:crh=-2:crv=-1,rgbashift=rh=-1:bh=1,eq=contrast=1.04:brightness=0.025:saturation=0.86:gamma=1.02,noise=alls=6:allf=t+u,vignette=angle=PI/5.5,gblur=sigma=0.20[vhs];")
+    s.push("[vhs][2:v]overlay=0:0:format=auto:shortest=1[sl];")
+    s.push("[sl][3:v]overlay=0:'mod(t*75,760)-16':format=auto:shortest=1[tr];")
+    s.push("[tr]drawtext=fontfile=")
+    s.push(MONOB)
+    s.push(":text='PLAY ▶':fontsize=14:fontcolor=0xEDEDE4:borderw=1:bordercolor=0x101010:x=8:y=2,drawtext=fontfile=")
+    s.push(MONOB)
+    s.push(":text='SP':fontsize=12:fontcolor=0xEDEDE4:borderw=1:bordercolor=0x101010:x=1228:y=3[vout]")
+    s
+}
+
+fn run_ffmpeg_inherit(cmd: std.sys.Command) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, spawn_opts(false))?
+    let exit = child.wait()?
+    if exit_ok(exit) {
+        0u8
+    } else {
+        std.sys.Stdio.eprintln("ffmpeg failed: ${exit_text(exit)}")
+        1u8
+    }
+}
+
+pub fn build_song_video(out_dir: str, demo_dir: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(out_dir)?
+    std.sys.Fs.make_dir_all(TMP_DIR)?
+    let bg = std.path.join(demo_dir, "resonant_body_bg.png")
+    let stage = std.path.join(demo_dir, "resonant_body_stage.mp4")
+    let wav = std.path.join(demo_dir, "resonant_body_song.wav")
+    let out = std.path.join(out_dir, "resonant_body_autopilot.mp4")
+    let filter_path = std.path.join(TMP_DIR, "resonant_body_filter.txt")
+    let filter_text = build_song_filter_text()
+    std.sys.write_text(filter_path, filter_text)?
+
+    let cmd = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-hide_banner")
+    std.sys.arg(mut cmd, "-loglevel")
+    std.sys.arg(mut cmd, "warning")
+    std.sys.arg(mut cmd, "-loop")
+    std.sys.arg(mut cmd, "1")
+    std.sys.arg(mut cmd, "-framerate")
+    std.sys.arg(mut cmd, "30")
+    std.sys.arg(mut cmd, "-t")
+    std.sys.arg(mut cmd, "56.0")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, bg)
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, stage)
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, wav)
+    std.sys.arg(mut cmd, "-/filter_complex")
+    std.sys.arg(mut cmd, filter_path)
+    std.sys.arg(mut cmd, "-map")
+    std.sys.arg(mut cmd, "[vout]")
+    std.sys.arg(mut cmd, "-map")
+    std.sys.arg(mut cmd, "2:a")
+    std.sys.arg(mut cmd, "-t")
+    std.sys.arg(mut cmd, "56.0")
+    std.sys.arg(mut cmd, "-c:v")
+    std.sys.arg(mut cmd, "libx264")
+    std.sys.arg(mut cmd, "-preset")
+    std.sys.arg(mut cmd, "veryfast")
+    std.sys.arg(mut cmd, "-crf")
+    std.sys.arg(mut cmd, "20")
+    std.sys.arg(mut cmd, "-pix_fmt")
+    std.sys.arg(mut cmd, "yuv420p")
+    std.sys.arg(mut cmd, "-c:a")
+    std.sys.arg(mut cmd, "aac")
+    std.sys.arg(mut cmd, "-b:a")
+    std.sys.arg(mut cmd, "192k")
+    std.sys.arg(mut cmd, "-movflags")
+    std.sys.arg(mut cmd, "+faststart")
+    std.sys.arg(mut cmd, out)
+    let rc = run_ffmpeg_inherit(cmd)?
+    if rc == 0u8 {
+        std.sys.Stdio.eprintln("wrote $out")
+    }
+    rc
+}
+
+pub fn build_ambient_video(out_dir: str, demo_dir: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
+    std.sys.Fs.make_dir_all(out_dir)?
+    std.sys.Fs.make_dir_all(TMP_DIR)?
+    let bg = std.path.join(demo_dir, "resonant_body_ambient_bg.png")
+    let stage = std.path.join(demo_dir, "resonant_body_ambient_stage.mp4")
+    let wav = std.path.join(demo_dir, "resonant_body_ambient.wav")
+    let out = std.path.join(out_dir, "resonant_body_ambient_vhs.mp4")
+    let base_path = std.path.join(TMP_DIR, "resonant_body_ambient_base.mp4")
+    let scan = std.path.join(TMP_DIR, "vhs_scanlines.png")
+    let track = std.path.join(TMP_DIR, "vhs_tracking.png")
+    let base_filter = std.path.join(TMP_DIR, "resonant_body_ambient_base_filter.txt")
+    let vhs_filter = std.path.join(TMP_DIR, "resonant_body_ambient_vhs_filter.txt")
+
+    // VHS overlays
+    make_scanlines_png(scan)?
+    make_tracking_png(track)?
+
+    // Base pass
+    std.sys.write_text(base_filter, build_ambient_base_filter_text())?
+    let base_cmd = std.sys.command("ffmpeg")
+    std.sys.arg(mut base_cmd, "-y")
+    std.sys.arg(mut base_cmd, "-hide_banner")
+    std.sys.arg(mut base_cmd, "-loglevel")
+    std.sys.arg(mut base_cmd, "warning")
+    std.sys.arg(mut base_cmd, "-loop")
+    std.sys.arg(mut base_cmd, "1")
+    std.sys.arg(mut base_cmd, "-framerate")
+    std.sys.arg(mut base_cmd, "30")
+    std.sys.arg(mut base_cmd, "-t")
+    std.sys.arg(mut base_cmd, "60.0")
+    std.sys.arg(mut base_cmd, "-i")
+    std.sys.arg(mut base_cmd, bg)
+    std.sys.arg(mut base_cmd, "-i")
+    std.sys.arg(mut base_cmd, stage)
+    std.sys.arg(mut base_cmd, "-/filter_complex")
+    std.sys.arg(mut base_cmd, base_filter)
+    std.sys.arg(mut base_cmd, "-map")
+    std.sys.arg(mut base_cmd, "[vout]")
+    std.sys.arg(mut base_cmd, "-t")
+    std.sys.arg(mut base_cmd, "60.0")
+    std.sys.arg(mut base_cmd, "-c:v")
+    std.sys.arg(mut base_cmd, "libx264")
+    std.sys.arg(mut base_cmd, "-preset")
+    std.sys.arg(mut base_cmd, "veryfast")
+    std.sys.arg(mut base_cmd, "-crf")
+    std.sys.arg(mut base_cmd, "18")
+    std.sys.arg(mut base_cmd, "-pix_fmt")
+    std.sys.arg(mut base_cmd, "yuv420p")
+    std.sys.arg(mut base_cmd, "-an")
+    std.sys.arg(mut base_cmd, base_path)
+    let rc_base = run_ffmpeg_inherit(base_cmd)?
+    if rc_base != 0u8 { return rc_base }
+
+    // VHS degradation pass
+    std.sys.write_text(vhs_filter, build_ambient_vhs_filter_text())?
+    let vhs_cmd = std.sys.command("ffmpeg")
+    std.sys.arg(mut vhs_cmd, "-y")
+    std.sys.arg(mut vhs_cmd, "-hide_banner")
+    std.sys.arg(mut vhs_cmd, "-loglevel")
+    std.sys.arg(mut vhs_cmd, "warning")
+    std.sys.arg(mut vhs_cmd, "-i")
+    std.sys.arg(mut vhs_cmd, base_path)
+    std.sys.arg(mut vhs_cmd, "-i")
+    std.sys.arg(mut vhs_cmd, wav)
+    std.sys.arg(mut vhs_cmd, "-loop")
+    std.sys.arg(mut vhs_cmd, "1")
+    std.sys.arg(mut vhs_cmd, "-framerate")
+    std.sys.arg(mut vhs_cmd, "30")
+    std.sys.arg(mut vhs_cmd, "-i")
+    std.sys.arg(mut vhs_cmd, scan)
+    std.sys.arg(mut vhs_cmd, "-loop")
+    std.sys.arg(mut vhs_cmd, "1")
+    std.sys.arg(mut vhs_cmd, "-framerate")
+    std.sys.arg(mut vhs_cmd, "30")
+    std.sys.arg(mut vhs_cmd, "-i")
+    std.sys.arg(mut vhs_cmd, track)
+    std.sys.arg(mut vhs_cmd, "-/filter_complex")
+    std.sys.arg(mut vhs_cmd, vhs_filter)
+    std.sys.arg(mut vhs_cmd, "-map")
+    std.sys.arg(mut vhs_cmd, "[vout]")
+    std.sys.arg(mut vhs_cmd, "-map")
+    std.sys.arg(mut vhs_cmd, "1:a")
+    std.sys.arg(mut vhs_cmd, "-t")
+    std.sys.arg(mut vhs_cmd, "60.0")
+    std.sys.arg(mut vhs_cmd, "-c:v")
+    std.sys.arg(mut vhs_cmd, "libx264")
+    std.sys.arg(mut vhs_cmd, "-preset")
+    std.sys.arg(mut vhs_cmd, "veryfast")
+    std.sys.arg(mut vhs_cmd, "-crf")
+    std.sys.arg(mut vhs_cmd, "21")
+    std.sys.arg(mut vhs_cmd, "-pix_fmt")
+    std.sys.arg(mut vhs_cmd, "yuv420p")
+    std.sys.arg(mut vhs_cmd, "-c:a")
+    std.sys.arg(mut vhs_cmd, "aac")
+    std.sys.arg(mut vhs_cmd, "-b:a")
+    std.sys.arg(mut vhs_cmd, "192k")
+    std.sys.arg(mut vhs_cmd, "-movflags")
+    std.sys.arg(mut vhs_cmd, "+faststart")
+    std.sys.arg(mut vhs_cmd, out)
+    let rc = run_ffmpeg_inherit(vhs_cmd)?
+    if rc == 0u8 {
+        std.sys.Stdio.eprintln("wrote $out")
+    }
+    rc
+}

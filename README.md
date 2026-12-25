@@ -52,6 +52,38 @@ Observed on this machine:
 - Blood wasm build is freestanding non-shared memory (no `-matomics`); it exports `vibe_on_flows() = 2`
   to match the firmware contract, so the host must not assume a shared-memory parallel audio flow.
 
+### Demo tooling
+
+```sh
+blood build demo.main -o demo
+./demo all --out out          # bg PNGs, song + ambient renders, both videos
+./demo song --out out         # or one step at a time
+./demo ambient --out out
+./demo video-song --out out --demo out
+./demo video-ambient --out out --demo out
+./demo bg-song --out out
+./demo bg-ambient --out out
+```
+
+`pkg/demo` ports the six `original/demo` scripts: the seven-engine song renderer (`song.blood`), the
+generative ambient renderer (`ambient.blood`), the two ffmpeg video builders (`video.blood`), and the
+two 1280×720 PNG background generators (`bg.blood`, using `pkg/image`; background text is drawn by the
+video ffmpeg filtergraph). WAV encoding uses `pkg/audio` (`encode_wav_pcm16`), frames stream to ffmpeg
+via `std.sys.spawn_io`, and the native bridge creates one firmware `State` box per stem
+(`demo_bridge.c` swaps the state handle and the 23 VIBE parameter values per engine).
+
+Observed runs (release build, this machine) against the original `demo/` outputs:
+
+| Output | Result |
+|---|---|
+| `song` (56 s, 7 engines) | WAV 2,688,000 stereo frames @ 48 kHz; peak 29163 both; RMS 5101.363 vs 5101.368; max sample diff 6 LSB; JSON identical except `pad.peak` 0.4268 vs 0.4269 |
+| `ambient` (60 s, 9 engines) | WAV 2,880,000 stereo frames @ 48 kHz; peak 29163 both; max sample diff 14 LSB; JSON 5 fourth-decimal stem peaks differ, `mix` identical |
+| `video-song` / `video-ambient` | 1280×720 30 fps h264 + AAC (`resonant_body_autopilot.mp4`, `resonant_body_ambient_vhs.mp4`) |
+| `bg-song` / `bg-ambient` | 1280×720 RGB PNG; scanline/tracking overlays pixel-identical to the Python originals |
+
+`blood test` runs 5 demo tests (mulberry32, curve eval, limiter, JSON rounding) alongside the 11 elements
+tests.
+
 ### DSP engine parity
 
 `pkg/elements/elements_tests.blood` drives the same deterministic 300-block scenario as the C reference

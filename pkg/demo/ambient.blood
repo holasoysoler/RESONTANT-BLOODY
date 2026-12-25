@@ -1,0 +1,851 @@
+// SPDX-License-Identifier: MIT
+// Generative ambient performance on nine RESONANT BODY firmware engines:
+// drone/feedback, two wind layers, sparse plucks and grain bursts.
+namespace demo
+
+const AMB_DURATION: f64 = 60.0
+const AMB_NFRAMES: u64 = 1800u64
+const AMB_TOTAL_FRAMES: u64 = 2880000u64
+const SEED: u32 = 20261224u32
+
+// Stage SPACE curve (explicit points)
+const STAGE_SPACE: [CurvePt; 11] = [
+    CurvePt { t: 0.0, v: 0.95 }, CurvePt { t: 8.0, v: 1.15 },
+    CurvePt { t: 16.0, v: 1.28 }, CurvePt { t: 24.0, v: 1.42 },
+    CurvePt { t: 31.0, v: 1.64 }, CurvePt { t: 34.0, v: 1.80 },
+    CurvePt { t: 45.0, v: 1.80 }, CurvePt { t: 47.0, v: 1.72 },
+    CurvePt { t: 52.0, v: 1.42 }, CurvePt { t: 57.0, v: 1.28 },
+    CurvePt { t: 60.0, v: 1.22 },
+]
+
+const SCALE_LOW: [i32; 10] = [50, 53, 55, 57, 60, 62, 65, 67, 69, 72]
+const SCALE_HIGH: [i32; 8] = [69, 72, 74, 77, 79, 81, 84, 86]
+const SCALE_STRING: [i32; 9] = [50, 53, 57, 60, 62, 65, 69, 72, 74]
+const SCALE_GRAINS: [i32; 7] = [50, 55, 60, 62, 65, 69, 74]
+
+const COUNTS_PLUCK_LO: [u32; 4] = [5, 7, 8, 4]
+const COUNTS_PLUCK_HI: [u32; 4] = [2, 5, 7, 4]
+const COUNTS_STRING: [u32; 4] = [3, 4, 5, 3]
+const COUNTS_GRAINS: [u32; 4] = [2, 6, 8, 4]
+
+const AMB_STAGE_SEL: [StageClick; 5] = [
+    StageClick { t: 0.4, x: 715, y: 330 },
+    StageClick { t: 15.05, x: 835, y: 255 },
+    StageClick { t: 30.05, x: 830, y: 455 },
+    StageClick { t: 45.05, x: 650, y: 455 },
+    StageClick { t: 53.0, x: 715, y: 330 },
+]
+
+struct AmbStem {
+    gain: f64,
+    sum_sq: f64,
+    peak: f64,
+    sec_sum_sq: [f64; 4],
+    sec_count: [u32; 4],
+    sec_peak: [f32; 4],
+}
+
+pub fn amb_sec_at(t: f64) -> u64 {
+    if t < 15.0 { 0u64 } else if t < 30.0 { 1u64 } else if t < 45.0 { 2u64 } else { 3u64 }
+}
+
+// ---- generative RNG (mulberry32, identical bit semantics to the JS version) ----
+@overflow(wrap)
+pub fn rng_next(mut state: u32) -> f64 {
+    state = state + 0x6D2B79F5u32
+    let a = state
+    let t = (a ^ (a >> 15)) * (a | 1u32)
+    let t2 = (t + ((t ^ (t >> 7)) * (t | 61u32))) ^ t
+    let out = t2 ^ (t2 >> 14)
+    out.to_f64() / 4294967296.0
+}
+
+// ---- generated curve formulas (ids 0..30) ----
+fn gen_formula(cid: i32, t: f64) -> f64 {
+    if cid == 0 { 0.32 + 0.12 * std.f64.sin(2.0 * PI * t / 37.0) + 0.04 * std.f64.sin(2.0 * PI * t / 11.0) }
+    else if cid == 1 { 0.26 + 0.08 * std.f64.sin(2.0 * PI * t / 23.0 + 0.8) }
+    else if cid == 2 { 0.35 + 0.04 * std.f64.sin(2.0 * PI * t / 29.0) }
+    else if cid == 3 { 0.44 + 0.10 * std.f64.sin(2.0 * PI * t / 19.0 + 0.3) }
+    else if cid == 4 { 0.42 + 0.16 * std.f64.sin(2.0 * PI * t / 31.0 + 1.1) }
+    else if cid == 5 { 0.66 + 0.05 * std.f64.sin(2.0 * PI * t / 27.0) }
+    else if cid == 6 { 0.10 + 0.10 * (0.5 + 0.5 * std.f64.sin(2.0 * PI * t / 41.0)) }
+    else if cid == 7 {
+        if t < 45.0 { 0.11 + 0.055 * std.f64.sin(2.0 * PI * t / 21.0 + 0.4) + 0.03 * std.f64.sin(2.0 * PI * t / 7.3) }
+        else { 0.28 + 0.10 * std.f64.sin(2.0 * PI * (t - 45.0) / 11.0 + 0.2) }
+    } else if cid == 8 {
+        if t < 45.0 { 0.45 + 0.10 * std.f64.sin(2.0 * PI * t / 23.0) + 0.05 * std.f64.sin(2.0 * PI * t / 9.5) + 0.08 * (t / 45.0) }
+        else { 0.55 + 0.10 * std.f64.sin(2.0 * PI * (t - 45.0) / 13.0 + 0.7) }
+    } else if cid == 9 {
+        if t < 45.0 { 0.56 + 0.055 * std.f64.sin(2.0 * PI * t / 17.0 + 1.2) + 0.05 * (t / 45.0) }
+        else { 0.46 + 0.05 * std.f64.sin(2.0 * PI * (t - 45.0) / 12.0 + 0.4) }
+    } else if cid == 10 { 0.40 + 0.16 * std.f64.sin(2.0 * PI * t / 25.0 + 0.7) }
+    else if cid == 11 { 0.48 + 0.18 * std.f64.sin(2.0 * PI * t / 43.0 + 0.5) }
+    else if cid == 12 { 0.45 + 0.14 * std.f64.sin(2.0 * PI * t / 29.0 + 1.4) }
+    else if cid == 13 { 0.65 + 0.10 * std.f64.sin(2.0 * PI * t / 33.0 + 0.8) }
+    else if cid == 14 { 0.43 + 0.09 * std.f64.sin(2.0 * PI * t / 25.0 + 0.2) }
+    else if cid == 15 { 0.30 + 0.07 * std.f64.sin(2.0 * PI * t / 37.0 + 2.0) }
+    else if cid == 16 { 1.25 + 0.20 * std.f64.sin(2.0 * PI * t / 47.0 - 0.5) }
+    else if cid == 17 { 0.50 + 0.25 * std.f64.sin(2.0 * PI * t / 31.0 + 1.0) }
+    else if cid == 18 { 0.62 + 0.18 * std.f64.sin(2.0 * PI * t / 39.0 + 1.7) }
+    else if cid == 19 { 0.66 + 0.10 * std.f64.sin(2.0 * PI * t / 27.0 + 0.3) }
+    else if cid == 20 { 0.72 + 0.09 * std.f64.sin(2.0 * PI * t / 35.0 + 2.1) }
+    else if cid == 21 { 0.62 + 0.09 * std.f64.sin(2.0 * PI * t / 21.0 + 0.9) }
+    else if cid == 22 { 0.16 + 0.05 * std.f64.sin(2.0 * PI * t / 33.0 + 0.1) }
+    else if cid == 23 { 1.44 + 0.18 * std.f64.sin(2.0 * PI * t / 41.0 + 1.2) }
+    else if cid == 24 { 0.60 + 0.25 * std.f64.sin(2.0 * PI * t / 29.0 + 2.4) }
+    else if cid == 25 { 0.34 + 0.20 * std.f64.sin(2.0 * PI * t / 45.0 + 0.7) }
+    else if cid == 26 { 0.46 + 0.12 * std.f64.sin(2.0 * PI * t / 35.0 + 1.3) }
+    else if cid == 27 { 0.74 + 0.06 * std.f64.sin(2.0 * PI * t / 41.0 + 0.4) }
+    else if cid == 28 { 0.07 + 0.06 * std.f64.sin(2.0 * PI * t / 37.0 + 2.0) }
+    else if cid == 29 { 0.35 + 0.22 * std.f64.sin(2.0 * PI * t / 33.0 + 0.9) }
+    else { 1.46 + 0.20 * std.f64.sin(2.0 * PI * t / 43.0 + 0.2) }
+}
+
+fn gen_curve_eval(cid: i32, t: f64) -> f64 {
+    if t <= 0.0 { return gen_formula(cid, 0.0) }
+    if t >= AMB_DURATION { return gen_formula(cid, AMB_DURATION) }
+    let idx = std.f64.floor(t / 0.5)
+    let a = idx * 0.5
+    let u = (t - a) / 0.5
+    let va = gen_formula(cid, a)
+    let vb = gen_formula(cid, a + 0.5)
+    va + (vb - va) * u
+}
+
+fn amb_curve_step(eng: i32, param: i32, cid: i32, t: f64, prev: f64, force: bool, eps: f64) -> (f64, bool) needs { Firmware } {
+    let target = gen_curve_eval(cid, t)
+    let changed = force || std.f64.abs(target - prev) > eps
+    if changed {
+        Firmware.db_engine_param_set(eng, param, target.to_f32())
+    }
+    (target, changed)
+}
+
+fn amb_setp(e: i32, p: i32, v: f32) needs { Firmware } {
+    Firmware.db_engine_param_set(e, p, v)
+}
+
+fn amb_set_base_patches(
+    stage: i32,
+    wind_low: i32,
+    wind_high: i32,
+    feedback: i32,
+    deep: i32,
+    pluck_lo: i32,
+    pluck_hi: i32,
+    string_pluck: i32,
+    grains: i32,
+) needs { Firmware } {
+    amb_setp(stage, P_MODEL, 1.0)
+    amb_setp(stage, P_ENV_SHAPE, 0.66)
+    amb_setp(stage, P_BOW_LEVEL, 0.34)
+    amb_setp(stage, P_BOW_TIMBRE, 0.42)
+    amb_setp(stage, P_BLOW_LEVEL, 0.0)
+    amb_setp(stage, P_BLOW_META, 0.5)
+    amb_setp(stage, P_BLOW_TIMBRE, 0.5)
+    amb_setp(stage, P_STRIKE_LEVEL, 0.28)
+    amb_setp(stage, P_STRIKE_META, 0.35)
+    amb_setp(stage, P_STRIKE_TIMBRE, 0.42)
+    amb_setp(stage, P_COARSE, 0.0)
+    amb_setp(stage, P_FINE, 0.0)
+    amb_setp(stage, P_FM, 0.10)
+    amb_setp(stage, P_GEOMETRY, 0.10)
+    amb_setp(stage, P_BRIGHTNESS, 0.46)
+    amb_setp(stage, P_DAMPING, 0.56)
+    amb_setp(stage, P_POSITION, 0.40)
+    amb_setp(stage, P_SPACE, 0.98)
+    amb_setp(stage, P_MOD_RATE, 0.35)
+    amb_setp(stage, P_MOD_OFFSET, 0.35)
+    amb_setp(stage, P_REVERB_DIFFUSION, 0.66)
+    amb_setp(stage, P_REVERB_LP, 0.74)
+    amb_setp(stage, P_VOLUME, 0.55)
+
+    amb_setp(wind_low, P_MODEL, 0.0)
+    amb_setp(wind_low, P_ENV_SHAPE, 0.74)
+    amb_setp(wind_low, P_BOW_LEVEL, 0.0)
+    amb_setp(wind_low, P_BLOW_LEVEL, 0.82)
+    amb_setp(wind_low, P_BLOW_META, 0.48)
+    amb_setp(wind_low, P_BLOW_TIMBRE, 0.44)
+    amb_setp(wind_low, P_STRIKE_LEVEL, 0.0)
+    amb_setp(wind_low, P_STRIKE_META, 0.35)
+    amb_setp(wind_low, P_STRIKE_TIMBRE, 0.4)
+    amb_setp(wind_low, P_COARSE, 0.0)
+    amb_setp(wind_low, P_FINE, 0.0)
+    amb_setp(wind_low, P_FM, 0.0)
+    amb_setp(wind_low, P_GEOMETRY, 0.66)
+    amb_setp(wind_low, P_BRIGHTNESS, 0.44)
+    amb_setp(wind_low, P_DAMPING, 0.30)
+    amb_setp(wind_low, P_POSITION, 0.50)
+    amb_setp(wind_low, P_SPACE, 1.30)
+    amb_setp(wind_low, P_MOD_RATE, 0.32)
+    amb_setp(wind_low, P_MOD_OFFSET, 0.35)
+    amb_setp(wind_low, P_REVERB_DIFFUSION, 0.66)
+    amb_setp(wind_low, P_REVERB_LP, 0.70)
+    amb_setp(wind_low, P_VOLUME, 0.62)
+
+    amb_setp(wind_high, P_MODEL, 0.0)
+    amb_setp(wind_high, P_ENV_SHAPE, 0.80)
+    amb_setp(wind_high, P_BOW_LEVEL, 0.0)
+    amb_setp(wind_high, P_BLOW_LEVEL, 0.94)
+    amb_setp(wind_high, P_BLOW_META, 0.64)
+    amb_setp(wind_high, P_BLOW_TIMBRE, 0.68)
+    amb_setp(wind_high, P_STRIKE_LEVEL, 0.0)
+    amb_setp(wind_high, P_STRIKE_META, 0.35)
+    amb_setp(wind_high, P_STRIKE_TIMBRE, 0.4)
+    amb_setp(wind_high, P_COARSE, 0.0)
+    amb_setp(wind_high, P_FINE, 0.0)
+    amb_setp(wind_high, P_FM, 0.0)
+    amb_setp(wind_high, P_GEOMETRY, 0.74)
+    amb_setp(wind_high, P_BRIGHTNESS, 0.64)
+    amb_setp(wind_high, P_DAMPING, 0.16)
+    amb_setp(wind_high, P_POSITION, 0.62)
+    amb_setp(wind_high, P_SPACE, 1.48)
+    amb_setp(wind_high, P_MOD_RATE, 0.40)
+    amb_setp(wind_high, P_MOD_OFFSET, 0.4)
+    amb_setp(wind_high, P_REVERB_DIFFUSION, 0.70)
+    amb_setp(wind_high, P_REVERB_LP, 0.72)
+    amb_setp(wind_high, P_VOLUME, 0.42)
+
+    amb_setp(feedback, P_MODEL, 1.0)
+    amb_setp(feedback, P_ENV_SHAPE, 0.70)
+    amb_setp(feedback, P_BOW_LEVEL, 0.42)
+    amb_setp(feedback, P_BOW_TIMBRE, 0.45)
+    amb_setp(feedback, P_BLOW_LEVEL, 0.0)
+    amb_setp(feedback, P_BLOW_META, 0.5)
+    amb_setp(feedback, P_BLOW_TIMBRE, 0.5)
+    amb_setp(feedback, P_STRIKE_LEVEL, 0.14)
+    amb_setp(feedback, P_STRIKE_META, 0.35)
+    amb_setp(feedback, P_STRIKE_TIMBRE, 0.4)
+    amb_setp(feedback, P_COARSE, 0.0)
+    amb_setp(feedback, P_FINE, 0.0)
+    amb_setp(feedback, P_FM, 0.12)
+    amb_setp(feedback, P_GEOMETRY, 0.06)
+    amb_setp(feedback, P_BRIGHTNESS, 0.48)
+    amb_setp(feedback, P_DAMPING, 0.76)
+    amb_setp(feedback, P_POSITION, 0.35)
+    amb_setp(feedback, P_SPACE, 1.52)
+    amb_setp(feedback, P_MOD_RATE, 0.28)
+    amb_setp(feedback, P_MOD_OFFSET, 0.3)
+    amb_setp(feedback, P_REVERB_DIFFUSION, 0.70)
+    amb_setp(feedback, P_REVERB_LP, 0.76)
+    amb_setp(feedback, P_VOLUME, 0.70)
+
+    amb_setp(deep, P_MODEL, 0.0)
+    amb_setp(deep, P_ENV_SHAPE, 0.50)
+    amb_setp(deep, P_BOW_LEVEL, 0.0)
+    amb_setp(deep, P_BLOW_LEVEL, 0.0)
+    amb_setp(deep, P_STRIKE_LEVEL, 0.84)
+    amb_setp(deep, P_STRIKE_META, 0.30)
+    amb_setp(deep, P_STRIKE_TIMBRE, 0.22)
+    amb_setp(deep, P_COARSE, 0.0)
+    amb_setp(deep, P_FINE, 0.0)
+    amb_setp(deep, P_FM, 0.0)
+    amb_setp(deep, P_GEOMETRY, 0.14)
+    amb_setp(deep, P_BRIGHTNESS, 0.28)
+    amb_setp(deep, P_DAMPING, 0.42)
+    amb_setp(deep, P_POSITION, 0.25)
+    amb_setp(deep, P_SPACE, 0.88)
+    amb_setp(deep, P_MOD_RATE, 0.25)
+    amb_setp(deep, P_MOD_OFFSET, 0.25)
+    amb_setp(deep, P_REVERB_DIFFUSION, 0.60)
+    amb_setp(deep, P_REVERB_LP, 0.65)
+    amb_setp(deep, P_VOLUME, 0.36)
+
+    amb_setp(pluck_lo, P_MODEL, 0.0)
+    amb_setp(pluck_lo, P_ENV_SHAPE, 0.20)
+    amb_setp(pluck_lo, P_BOW_LEVEL, 0.0)
+    amb_setp(pluck_lo, P_BLOW_LEVEL, 0.0)
+    amb_setp(pluck_lo, P_STRIKE_LEVEL, 0.82)
+    amb_setp(pluck_lo, P_STRIKE_META, 0.35)
+    amb_setp(pluck_lo, P_STRIKE_TIMBRE, 0.48)
+    amb_setp(pluck_lo, P_COARSE, 0.0)
+    amb_setp(pluck_lo, P_FINE, 0.0)
+    amb_setp(pluck_lo, P_FM, 0.0)
+    amb_setp(pluck_lo, P_GEOMETRY, 0.25)
+    amb_setp(pluck_lo, P_BRIGHTNESS, 0.64)
+    amb_setp(pluck_lo, P_DAMPING, 0.38)
+    amb_setp(pluck_lo, P_POSITION, 0.40)
+    amb_setp(pluck_lo, P_SPACE, 1.26)
+    amb_setp(pluck_lo, P_MOD_RATE, 0.36)
+    amb_setp(pluck_lo, P_MOD_OFFSET, 0.3)
+    amb_setp(pluck_lo, P_REVERB_DIFFUSION, 0.66)
+    amb_setp(pluck_lo, P_REVERB_LP, 0.74)
+    amb_setp(pluck_lo, P_VOLUME, 0.58)
+
+    amb_setp(pluck_hi, P_MODEL, 0.0)
+    amb_setp(pluck_hi, P_ENV_SHAPE, 0.19)
+    amb_setp(pluck_hi, P_BOW_LEVEL, 0.0)
+    amb_setp(pluck_hi, P_BLOW_LEVEL, 0.0)
+    amb_setp(pluck_hi, P_STRIKE_LEVEL, 0.76)
+    amb_setp(pluck_hi, P_STRIKE_META, 0.38)
+    amb_setp(pluck_hi, P_STRIKE_TIMBRE, 0.54)
+    amb_setp(pluck_hi, P_COARSE, 0.0)
+    amb_setp(pluck_hi, P_FINE, 0.0)
+    amb_setp(pluck_hi, P_FM, 0.0)
+    amb_setp(pluck_hi, P_GEOMETRY, 0.30)
+    amb_setp(pluck_hi, P_BRIGHTNESS, 0.72)
+    amb_setp(pluck_hi, P_DAMPING, 0.42)
+    amb_setp(pluck_hi, P_POSITION, 0.48)
+    amb_setp(pluck_hi, P_SPACE, 1.38)
+    amb_setp(pluck_hi, P_MOD_RATE, 0.40)
+    amb_setp(pluck_hi, P_MOD_OFFSET, 0.35)
+    amb_setp(pluck_hi, P_REVERB_DIFFUSION, 0.70)
+    amb_setp(pluck_hi, P_REVERB_LP, 0.76)
+    amb_setp(pluck_hi, P_VOLUME, 0.50)
+
+    amb_setp(string_pluck, P_MODEL, 1.0)
+    amb_setp(string_pluck, P_ENV_SHAPE, 0.22)
+    amb_setp(string_pluck, P_BOW_LEVEL, 0.0)
+    amb_setp(string_pluck, P_BLOW_LEVEL, 0.0)
+    amb_setp(string_pluck, P_STRIKE_LEVEL, 0.86)
+    amb_setp(string_pluck, P_STRIKE_META, 0.33)
+    amb_setp(string_pluck, P_STRIKE_TIMBRE, 0.50)
+    amb_setp(string_pluck, P_COARSE, 0.0)
+    amb_setp(string_pluck, P_FINE, 0.0)
+    amb_setp(string_pluck, P_FM, 0.0)
+    amb_setp(string_pluck, P_GEOMETRY, 0.15)
+    amb_setp(string_pluck, P_BRIGHTNESS, 0.70)
+    amb_setp(string_pluck, P_DAMPING, 0.44)
+    amb_setp(string_pluck, P_POSITION, 0.40)
+    amb_setp(string_pluck, P_SPACE, 1.42)
+    amb_setp(string_pluck, P_MOD_RATE, 0.38)
+    amb_setp(string_pluck, P_MOD_OFFSET, 0.35)
+    amb_setp(string_pluck, P_REVERB_DIFFUSION, 0.68)
+    amb_setp(string_pluck, P_REVERB_LP, 0.76)
+    amb_setp(string_pluck, P_VOLUME, 0.54)
+
+    amb_setp(grains, P_MODEL, 0.0)
+    amb_setp(grains, P_ENV_SHAPE, 0.28)
+    amb_setp(grains, P_BOW_LEVEL, 0.0)
+    amb_setp(grains, P_BLOW_LEVEL, 0.0)
+    amb_setp(grains, P_STRIKE_LEVEL, 0.72)
+    amb_setp(grains, P_STRIKE_META, 0.70)
+    amb_setp(grains, P_STRIKE_TIMBRE, 0.60)
+    amb_setp(grains, P_COARSE, 0.0)
+    amb_setp(grains, P_FINE, 0.0)
+    amb_setp(grains, P_FM, 0.0)
+    amb_setp(grains, P_GEOMETRY, 0.50)
+    amb_setp(grains, P_BRIGHTNESS, 0.76)
+    amb_setp(grains, P_DAMPING, 0.46)
+    amb_setp(grains, P_POSITION, 0.50)
+    amb_setp(grains, P_SPACE, 1.50)
+    amb_setp(grains, P_MOD_RATE, 0.42)
+    amb_setp(grains, P_MOD_OFFSET, 0.4)
+    amb_setp(grains, P_REVERB_DIFFUSION, 0.72)
+    amb_setp(grains, P_REVERB_LP, 0.78)
+    amb_setp(grains, P_VOLUME, 0.48)
+}
+
+// kind: 0 = pluck_lo, 1 = pluck_hi, 2 = string_pluck, 3 = grains
+fn generate_sparse(kind: i32, eng: i32, seed: u32, mut evs: Vec<FwEvent>) {
+    let state: u32 = seed
+    let dur_lo: f64 = if kind == 0 { 0.10 } else if kind == 1 { 0.08 } else if kind == 2 { 0.12 } else { 0.25 }
+    let dur_hi: f64 = if kind == 0 { 0.42 } else if kind == 1 { 0.30 } else if kind == 2 { 0.55 } else { 0.85 }
+    for si in 0..4u64 {
+        let start: f64 = (si * 15u64).to_f64()
+        let end: f64 = ((si + 1u64) * 15u64).to_f64()
+        let span = end - start - 0.6
+        let n: u32 = if kind == 0 { COUNTS_PLUCK_LO[si] }
+            else if kind == 1 { COUNTS_PLUCK_HI[si] }
+            else if kind == 2 { COUNTS_STRING[si] }
+            else { COUNTS_GRAINS[si] }
+        let k: u64 = 0u64
+        while k < n.to_u64() {
+            let r_j = rng_next(mut state)
+            let jitter = (k.to_f64() + 0.08 + r_j * 0.84) / n.to_f64()
+            let t = start + 0.25 + jitter * span
+            let r_note = rng_next(mut state)
+            let note: i32 = if kind == 0 {
+                SCALE_LOW[std.f64.floor(r_note * 10.0).to_u64()]
+            } else if kind == 1 {
+                SCALE_HIGH[std.f64.floor(r_note * 8.0).to_u64()]
+            } else if kind == 2 {
+                SCALE_STRING[std.f64.floor(r_note * 9.0).to_u64()]
+            } else {
+                SCALE_GRAINS[std.f64.floor(r_note * 7.0).to_u64()]
+            }
+            let r_vel = rng_next(mut state)
+            let vel = 0.36 + r_vel * 0.44
+            let r_dur = rng_next(mut state)
+            let dur = dur_lo + r_dur * (dur_hi - dur_lo)
+
+            if kind == 0 {
+                let r1 = rng_next(mut state)
+                let geom = 0.14 + r1 * 0.42
+                let r2 = rng_next(mut state)
+                let bri = 0.48 + r2 * 0.38
+                let r3 = rng_next(mut state)
+                let damp = 0.28 + r3 * 0.28
+                let r4 = rng_next(mut state)
+                let pos = 0.18 + r4 * 0.66
+                let r5 = rng_next(mut state)
+                let r6 = rng_next(mut state)
+                let meta = if r5 < 0.82 { 0.28 + r6 * 0.16 } else { 0.62 + r6 * 0.14 }
+                let r7 = rng_next(mut state)
+                let timbre = 0.38 + r7 * 0.30
+                add_param(mut evs, t - 0.012, P_GEOMETRY, geom)
+                add_param(mut evs, t - 0.012, P_BRIGHTNESS, bri)
+                add_param(mut evs, t - 0.012, P_DAMPING, damp)
+                add_param(mut evs, t - 0.012, P_POSITION, pos)
+                add_param(mut evs, t - 0.012, P_STRIKE_META, meta)
+                add_param(mut evs, t - 0.012, P_STRIKE_TIMBRE, timbre)
+            } else if kind == 1 {
+                let r1 = rng_next(mut state)
+                let geom = 0.18 + r1 * 0.42
+                let r2 = rng_next(mut state)
+                let bri = 0.55 + r2 * 0.35
+                let r3 = rng_next(mut state)
+                let damp = 0.30 + r3 * 0.28
+                let r4 = rng_next(mut state)
+                let pos = 0.22 + r4 * 0.60
+                let r5 = rng_next(mut state)
+                let r6 = rng_next(mut state)
+                let meta = if r5 < 0.75 { 0.28 + r6 * 0.16 } else { 0.60 + r6 * 0.16 }
+                let r7 = rng_next(mut state)
+                let timbre = 0.42 + r7 * 0.30
+                add_param(mut evs, t - 0.012, P_GEOMETRY, geom)
+                add_param(mut evs, t - 0.012, P_BRIGHTNESS, bri)
+                add_param(mut evs, t - 0.012, P_DAMPING, damp)
+                add_param(mut evs, t - 0.012, P_POSITION, pos)
+                add_param(mut evs, t - 0.012, P_STRIKE_META, meta)
+                add_param(mut evs, t - 0.012, P_STRIKE_TIMBRE, timbre)
+            } else if kind == 2 {
+                let r1 = rng_next(mut state)
+                let geom = 0.04 + r1 * 0.30
+                let r2 = rng_next(mut state)
+                let bri = 0.58 + r2 * 0.28
+                let r3 = rng_next(mut state)
+                let damp = 0.34 + r3 * 0.22
+                let r4 = rng_next(mut state)
+                let pos = 0.26 + r4 * 0.46
+                add_param(mut evs, t - 0.012, P_GEOMETRY, geom)
+                add_param(mut evs, t - 0.012, P_BRIGHTNESS, bri)
+                add_param(mut evs, t - 0.012, P_DAMPING, damp)
+                add_param(mut evs, t - 0.012, P_POSITION, pos)
+            } else {
+                let r1 = rng_next(mut state)
+                let geom = 0.32 + r1 * 0.40
+                let r2 = rng_next(mut state)
+                let bri = 0.58 + r2 * 0.32
+                let r3 = rng_next(mut state)
+                let damp = 0.34 + r3 * 0.26
+                let r4 = rng_next(mut state)
+                let pos = 0.28 + r4 * 0.48
+                add_param(mut evs, t - 0.012, P_GEOMETRY, geom)
+                add_param(mut evs, t - 0.012, P_BRIGHTNESS, bri)
+                add_param(mut evs, t - 0.012, P_DAMPING, damp)
+                add_param(mut evs, t - 0.012, P_POSITION, pos)
+            }
+            add_note(mut evs, t, note, 1, vel)
+            add_note(mut evs, t + dur, note, 0, 0.0)
+            k += 1u64
+        }
+    }
+}
+
+fn update_ambient_curves(
+    stage: i32,
+    wind_low: i32,
+    wind_high: i32,
+    feedback: i32,
+    t: f64,
+    force: bool,
+    mut st: [f64; 32],
+) needs { Firmware } {
+    let eps = 0.0012
+    let (s0, c0) = amb_curve_step(stage, P_BOW_LEVEL, 0, t, st[0], force, eps)
+    if c0 { st[0] = s0 }
+    let (s1, c1) = amb_curve_step(stage, P_STRIKE_LEVEL, 1, t, st[1], force, eps)
+    if c1 { st[1] = s1 }
+    let (s2, c2) = amb_curve_step(stage, P_STRIKE_META, 2, t, st[2], force, eps)
+    if c2 { st[2] = s2 }
+    let (s3, c3) = amb_curve_step(stage, P_STRIKE_TIMBRE, 3, t, st[3], force, eps)
+    if c3 { st[3] = s3 }
+    let (s4, c4) = amb_curve_step(stage, P_BOW_TIMBRE, 4, t, st[4], force, eps)
+    if c4 { st[4] = s4 }
+    let (s5, c5) = amb_curve_step(stage, P_ENV_SHAPE, 5, t, st[5], force, eps)
+    if c5 { st[5] = s5 }
+    let (s6, c6) = amb_curve_step(stage, P_FM, 6, t, st[6], force, eps)
+    if c6 { st[6] = s6 }
+    let (s7, c7) = amb_curve_step(stage, P_GEOMETRY, 7, t, st[7], force, eps)
+    if c7 { st[7] = s7 }
+    let (s8, c8) = amb_curve_step(stage, P_BRIGHTNESS, 8, t, st[8], force, eps)
+    if c8 { st[8] = s8 }
+    let (s9, c9) = amb_curve_step(stage, P_DAMPING, 9, t, st[9], force, eps)
+    if c9 { st[9] = s9 }
+    let (s10, c10) = amb_curve_step(stage, P_POSITION, 10, t, st[10], force, eps)
+    if c10 { st[10] = s10 }
+    let (s31, c31) = curve_step(stage, P_SPACE, STAGE_SPACE, t, st[31], force, eps)
+    if c31 { st[31] = s31 }
+
+    let (s11, c11) = amb_curve_step(wind_low, P_BLOW_META, 11, t, st[11], force, eps)
+    if c11 { st[11] = s11 }
+    let (s12, c12) = amb_curve_step(wind_low, P_BLOW_TIMBRE, 12, t, st[12], force, eps)
+    if c12 { st[12] = s12 }
+    let (s13, c13) = amb_curve_step(wind_low, P_GEOMETRY, 13, t, st[13], force, eps)
+    if c13 { st[13] = s13 }
+    let (s14, c14) = amb_curve_step(wind_low, P_BRIGHTNESS, 14, t, st[14], force, eps)
+    if c14 { st[14] = s14 }
+    let (s15, c15) = amb_curve_step(wind_low, P_DAMPING, 15, t, st[15], force, eps)
+    if c15 { st[15] = s15 }
+    let (s16, c16) = amb_curve_step(wind_low, P_SPACE, 16, t, st[16], force, eps)
+    if c16 { st[16] = s16 }
+    let (s17, c17) = amb_curve_step(wind_low, P_POSITION, 17, t, st[17], force, eps)
+    if c17 { st[17] = s17 }
+
+    let (s18, c18) = amb_curve_step(wind_high, P_BLOW_META, 18, t, st[18], force, eps)
+    if c18 { st[18] = s18 }
+    let (s19, c19) = amb_curve_step(wind_high, P_BLOW_TIMBRE, 19, t, st[19], force, eps)
+    if c19 { st[19] = s19 }
+    let (s20, c20) = amb_curve_step(wind_high, P_GEOMETRY, 20, t, st[20], force, eps)
+    if c20 { st[20] = s20 }
+    let (s21, c21) = amb_curve_step(wind_high, P_BRIGHTNESS, 21, t, st[21], force, eps)
+    if c21 { st[21] = s21 }
+    let (s22, c22) = amb_curve_step(wind_high, P_DAMPING, 22, t, st[22], force, eps)
+    if c22 { st[22] = s22 }
+    let (s23, c23) = amb_curve_step(wind_high, P_SPACE, 23, t, st[23], force, eps)
+    if c23 { st[23] = s23 }
+    let (s24, c24) = amb_curve_step(wind_high, P_POSITION, 24, t, st[24], force, eps)
+    if c24 { st[24] = s24 }
+
+    let (s25, c25) = amb_curve_step(feedback, P_BOW_LEVEL, 25, t, st[25], force, eps)
+    if c25 { st[25] = s25 }
+    let (s26, c26) = amb_curve_step(feedback, P_BRIGHTNESS, 26, t, st[26], force, eps)
+    if c26 { st[26] = s26 }
+    let (s27, c27) = amb_curve_step(feedback, P_DAMPING, 27, t, st[27], force, eps)
+    if c27 { st[27] = s27 }
+    let (s28, c28) = amb_curve_step(feedback, P_GEOMETRY, 28, t, st[28], force, eps)
+    if c28 { st[28] = s28 }
+    let (s29, c29) = amb_curve_step(feedback, P_POSITION, 29, t, st[29], force, eps)
+    if c29 { st[29] = s29 }
+    let (s30, c30) = amb_curve_step(feedback, P_SPACE, 30, t, st[30], force, eps)
+    if c30 { st[30] = s30 }
+}
+
+fn push_amb_section(mut s: str, name: str, start: f64, end: f64, last: bool) {
+    s.push("    {\n")
+    s.push("      \"name\": ")
+    json_str(mut s, name)
+    s.push(",\n      \"start\": ")
+    json_num(mut s, start)
+    s.push(",\n      \"end\": ")
+    json_num(mut s, end)
+    s.push("\n    }")
+    if !last { s.push(",") }
+    s.push("\n")
+}
+
+fn push_amb_stem(mut s: str, name: str, st: AmbStem, total_frames: f64, last: bool) {
+    s.push("    \"$name\": {\n")
+    s.push("      \"gain\": ")
+    json_num(mut s, st.gain)
+    s.push(",\n      \"peak\": ")
+    json_r4(mut s, st.peak)
+    s.push(",\n      \"rms\": ")
+    json_r4(mut s, std.f64.sqrt(st.sum_sq / total_frames))
+    s.push(",\n      \"secRms\": [\n")
+    for k in 0..4u64 {
+        let cnt = st.sec_count[k]
+        let denom = if cnt > 0u32 { cnt.to_f64() } else { 1.0 }
+        s.push("        ")
+        json_r4(mut s, std.f64.sqrt(st.sec_sum_sq[k] / denom))
+        if k < 3u64 { s.push(",") }
+        s.push("\n")
+    }
+    s.push("      ],\n      \"secPeak\": [\n")
+    for k in 0..4u64 {
+        s.push("        ")
+        json_r4(mut s, st.sec_peak[k].to_f64())
+        if k < 3u64 { s.push(",") }
+        s.push("\n")
+    }
+    s.push("      ]\n    }")
+    if !last { s.push(",") }
+    s.push("\n")
+}
+
+fn build_ambient_json(stems: [AmbStem], peak: f64, norm: f64, rms: f64) -> str {
+    let total_frames = AMB_TOTAL_FRAMES.to_f64()
+    let s = ""
+    s.push("{\n  \"title\": \"Resonant Body — Generative Ambient\",\n  \"seed\": ")
+    std.text.push_u64(mut s, SEED.to_u64())
+    s.push(",\n  \"duration\": ")
+    json_num(mut s, AMB_DURATION)
+    s.push(",\n  \"frames\": ")
+    std.text.push_u64(mut s, AMB_NFRAMES)
+    s.push(",\n  \"fps\": 30,\n  \"sections\": [\n")
+    push_amb_section(mut s, "DRIFT I", 0.0, 15.0, false)
+    push_amb_section(mut s, "DRIFT II", 15.0, 30.0, false)
+    push_amb_section(mut s, "DRIFT III", 30.0, 45.0, false)
+    push_amb_section(mut s, "DISSOLVE", 45.0, 60.0, true)
+    s.push("  ],\n  \"stems\": {\n")
+    push_amb_stem(mut s, "stage", stems[0], total_frames, false)
+    push_amb_stem(mut s, "wind_low", stems[1], total_frames, false)
+    push_amb_stem(mut s, "wind_high", stems[2], total_frames, false)
+    push_amb_stem(mut s, "feedback", stems[3], total_frames, false)
+    push_amb_stem(mut s, "deep", stems[4], total_frames, false)
+    push_amb_stem(mut s, "pluck_lo", stems[5], total_frames, false)
+    push_amb_stem(mut s, "pluck_hi", stems[6], total_frames, false)
+    push_amb_stem(mut s, "string_pluck", stems[7], total_frames, false)
+    push_amb_stem(mut s, "grains", stems[8], total_frames, true)
+    s.push("  },\n  \"mix\": {\n    \"drive\": ")
+    json_num(mut s, 1.75)
+    s.push(",\n    \"peak\": ")
+    json_r4(mut s, peak)
+    s.push(",\n    \"norm\": ")
+    json_r4(mut s, norm)
+    s.push(",\n    \"rms\": ")
+    json_r4(mut s, rms)
+    s.push("\n  }\n}")
+    s
+}
+
+pub fn render_ambient(out_dir: str) -> u8 needs { Firmware, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, audio.Error } {
+    std.sys.Fs.make_dir_all(out_dir)?
+    let stage_path = std.path.join(out_dir, "resonant_body_ambient_stage.mp4")
+    let wav_path = std.path.join(out_dir, "resonant_body_ambient.wav")
+    let json_path = std.path.join(out_dir, "resonant_body_ambient.json")
+
+    let e_stage = Firmware.db_engine_create()
+    let e_wind_low = Firmware.db_engine_create()
+    let e_wind_high = Firmware.db_engine_create()
+    let e_feedback = Firmware.db_engine_create()
+    let e_deep = Firmware.db_engine_create()
+    let e_pluck_lo = Firmware.db_engine_create()
+    let e_pluck_hi = Firmware.db_engine_create()
+    let e_string = Firmware.db_engine_create()
+    let e_grains = Firmware.db_engine_create()
+    amb_set_base_patches(e_stage, e_wind_low, e_wind_high, e_feedback, e_deep, e_pluck_lo, e_pluck_hi, e_string, e_grains)
+
+    // Score events
+    let stage_ev: Vec<FwEvent> = []
+    let wind_low_ev: Vec<FwEvent> = []
+    let wind_high_ev: Vec<FwEvent> = []
+    let feedback_ev: Vec<FwEvent> = []
+    let deep_ev: Vec<FwEvent> = []
+    let pluck_lo_ev: Vec<FwEvent> = []
+    let pluck_hi_ev: Vec<FwEvent> = []
+    let string_ev: Vec<FwEvent> = []
+    let grains_ev: Vec<FwEvent> = []
+
+    // Stage / bowed-feedback drone
+    add_note(mut stage_ev, 0.05, 38, 1, 0.7)
+    add_note(mut stage_ev, 14.50, 38, 0, 0.0)
+    add_note(mut stage_ev, 14.00, 45, 1, 0.65)
+    add_note(mut stage_ev, 28.50, 45, 0, 0.0)
+    add_note(mut stage_ev, 28.00, 41, 1, 0.7)
+    add_note(mut stage_ev, 42.50, 41, 0, 0.0)
+    add_note(mut stage_ev, 42.00, 38, 1, 0.72)
+    add_note(mut stage_ev, 56.50, 38, 0, 0.0)
+    add_note(mut stage_ev, 56.00, 50, 1, 0.62)
+    add_note(mut stage_ev, 59.90, 50, 0, 0.0)
+    add_param(mut stage_ev, 45.0, P_MODEL, 0.0)
+
+    // Low wind layer
+    add_note(mut wind_low_ev, 0.50, 38, 1, 0.6)
+    add_note(mut wind_low_ev, 12.00, 38, 0, 0.0)
+    add_note(mut wind_low_ev, 10.50, 45, 1, 0.62)
+    add_note(mut wind_low_ev, 24.00, 45, 0, 0.0)
+    add_note(mut wind_low_ev, 22.50, 41, 1, 0.66)
+    add_note(mut wind_low_ev, 36.00, 41, 0, 0.0)
+    add_note(mut wind_low_ev, 34.50, 38, 1, 0.68)
+    add_note(mut wind_low_ev, 48.00, 38, 0, 0.0)
+    add_note(mut wind_low_ev, 46.50, 45, 1, 0.58)
+    add_note(mut wind_low_ev, 59.50, 45, 0, 0.0)
+
+    // High wind layer
+    add_note(mut wind_high_ev, 3.00, 69, 1, 0.55)
+    add_note(mut wind_high_ev, 15.00, 69, 0, 0.0)
+    add_note(mut wind_high_ev, 13.50, 74, 1, 0.58)
+    add_note(mut wind_high_ev, 27.00, 74, 0, 0.0)
+    add_note(mut wind_high_ev, 25.50, 77, 1, 0.62)
+    add_note(mut wind_high_ev, 40.00, 77, 0, 0.0)
+    add_note(mut wind_high_ev, 38.50, 81, 1, 0.58)
+    add_note(mut wind_high_ev, 51.00, 81, 0, 0.0)
+    add_note(mut wind_high_ev, 49.50, 74, 1, 0.52)
+    add_note(mut wind_high_ev, 58.80, 74, 0, 0.0)
+
+    // Bowed feedback layer
+    add_note(mut feedback_ev, 14.50, 50, 1, 0.6)
+    add_note(mut feedback_ev, 30.00, 50, 0, 0.0)
+    add_note(mut feedback_ev, 28.50, 57, 1, 0.62)
+    add_note(mut feedback_ev, 45.00, 57, 0, 0.0)
+    add_note(mut feedback_ev, 43.50, 53, 1, 0.58)
+    add_note(mut feedback_ev, 59.40, 53, 0, 0.0)
+
+    // Deep sparse resonance
+    add_note(mut deep_ev, 4.0, 38, 1, 0.7)
+    add_note(mut deep_ev, 6.4, 38, 0, 0.0)
+    add_note(mut deep_ev, 16.0, 33, 1, 0.7)
+    add_note(mut deep_ev, 18.4, 33, 0, 0.0)
+    add_note(mut deep_ev, 27.0, 41, 1, 0.7)
+    add_note(mut deep_ev, 29.4, 41, 0, 0.0)
+    add_note(mut deep_ev, 38.0, 38, 1, 0.7)
+    add_note(mut deep_ev, 40.4, 38, 0, 0.0)
+    add_note(mut deep_ev, 49.0, 45, 1, 0.7)
+    add_note(mut deep_ev, 51.4, 45, 0, 0.0)
+    add_note(mut deep_ev, 55.0, 38, 1, 0.7)
+    add_note(mut deep_ev, 58.8, 38, 0, 0.0)
+
+    generate_sparse(0, e_pluck_lo, SEED ^ 0x11u32, mut pluck_lo_ev)
+    generate_sparse(1, e_pluck_hi, SEED ^ 0x22u32, mut pluck_hi_ev)
+    generate_sparse(2, e_string, SEED ^ 0x33u32, mut string_ev)
+    generate_sparse(3, e_grains, SEED ^ 0x44u32, mut grains_ev)
+
+    sort_events(mut stage_ev)
+    sort_events(mut wind_low_ev)
+    sort_events(mut wind_high_ev)
+    sort_events(mut feedback_ev)
+    sort_events(mut deep_ev)
+    sort_events(mut pluck_lo_ev)
+    sort_events(mut pluck_hi_ev)
+    sort_events(mut string_ev)
+    sort_events(mut grains_ev)
+    let clicks: Vec<StageClick> = []
+    for c in AMB_STAGE_SEL {
+        add_click(mut clicks, c.t, c.x, c.y)
+    }
+    sort_clicks(mut clicks)
+
+    let mix_l: Vec<f32> = Vec.filled<f32>(AMB_TOTAL_FRAMES, 0.0f32)
+    let mix_r: Vec<f32> = Vec.filled<f32>(AMB_TOTAL_FRAMES, 0.0f32)
+
+    let stems: Vec<AmbStem> = Vec.with_capacity<AmbStem>(9u64)
+    stems.push(AmbStem { gain: 1.00, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 4], sec_count: [0u32; 4], sec_peak: [0.0; 4] })
+    stems.push(AmbStem { gain: 0.44, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 4], sec_count: [0u32; 4], sec_peak: [0.0; 4] })
+    stems.push(AmbStem { gain: 0.42, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 4], sec_count: [0u32; 4], sec_peak: [0.0; 4] })
+    stems.push(AmbStem { gain: 1.00, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 4], sec_count: [0u32; 4], sec_peak: [0.0; 4] })
+    stems.push(AmbStem { gain: 1.15, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 4], sec_count: [0u32; 4], sec_peak: [0.0; 4] })
+    stems.push(AmbStem { gain: 1.15, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 4], sec_count: [0u32; 4], sec_peak: [0.0; 4] })
+    stems.push(AmbStem { gain: 1.20, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 4], sec_count: [0u32; 4], sec_peak: [0.0; 4] })
+    stems.push(AmbStem { gain: 1.10, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 4], sec_count: [0u32; 4], sec_peak: [0.0; 4] })
+    stems.push(AmbStem { gain: 1.00, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 4], sec_count: [0u32; 4], sec_peak: [0.0; 4] })
+
+    let child = std.sys.spawn_io(stage_ffmpeg_cmd(stage_path), spawn_opts(true))?
+    let stage_buf: Vec<u8> = Vec.zeroed_u8(STAGE_BYTES)
+
+    let eng_ids: [i32; 9] = [e_stage, e_wind_low, e_wind_high, e_feedback, e_deep, e_pluck_lo, e_pluck_hi, e_string, e_grains]
+    let ev_idx: [u64; 9] = [0u64; 9]
+    let click_idx: u64 = 0u64
+    let next_frame: u64 = 0u64
+    let st: [f64; 32] = [-999.0; 32]
+
+    let n_blocks = (AMB_TOTAL_FRAMES + 127u64) / 128u64
+    let b: u64 = 0u64
+    while b < n_blocks {
+        let t = (b.to_f64() * 128.0) / 48000.0
+        let force = b == 0u64
+        update_ambient_curves(e_stage, e_wind_low, e_wind_high, e_feedback, t, force, mut st)
+        click_idx = run_clicks(e_stage, clicks, click_idx, t)
+        ev_idx[0] = run_events(e_stage, stage_ev, ev_idx[0], t)
+        ev_idx[1] = run_events(e_wind_low, wind_low_ev, ev_idx[1], t)
+        ev_idx[2] = run_events(e_wind_high, wind_high_ev, ev_idx[2], t)
+        ev_idx[3] = run_events(e_feedback, feedback_ev, ev_idx[3], t)
+        ev_idx[4] = run_events(e_deep, deep_ev, ev_idx[4], t)
+        ev_idx[5] = run_events(e_pluck_lo, pluck_lo_ev, ev_idx[5], t)
+        ev_idx[6] = run_events(e_pluck_hi, pluck_hi_ev, ev_idx[6], t)
+        ev_idx[7] = run_events(e_string, string_ev, ev_idx[7], t)
+        ev_idx[8] = run_events(e_grains, grains_ev, ev_idx[8], t)
+
+        let si = amb_sec_at(t)
+        let base = b * 128u64
+        let count = if base + 128u64 <= AMB_TOTAL_FRAMES { 128u64 } else { AMB_TOTAL_FRAMES - base }
+        let ei: u64 = 0u64
+        while ei < 9u64 {
+            let eng = eng_ids[ei]
+            let l: [f32; 128] = [0.0; 128]
+            let r: [f32; 128] = [0.0; 128]
+            Firmware.db_engine_audio(eng, 128, 0, mut l, mut r)
+            let sm = stems[ei]
+            let gain = sm.gain
+            let i: u64 = 0u64
+            while i < count {
+                let lv = l[i].to_f64()
+                let rv = r[i].to_f64()
+                if !std.f64.is_finite(lv) || !std.f64.is_finite(rv) {
+                    i += 1u64
+                    continue
+                }
+                let raw = (lv + rv) * 0.5
+                let m = raw * gain
+                let pos = base + i
+                mix_l[pos] = (mix_l[pos].to_f64() + lv * gain).to_f32()
+                mix_r[pos] = (mix_r[pos].to_f64() + rv * gain).to_f32()
+                sm.sum_sq += m * m
+                let a = std.f64.abs(m)
+                if a > sm.peak { sm.peak = a }
+                sm.sec_sum_sq[si] += raw * raw
+                sm.sec_count[si] += 1u32
+                let ar = std.f64.abs(raw)
+                if ar > sm.sec_peak[si].to_f64() {
+                    sm.sec_peak[si] = ar.to_f32()
+                }
+                i += 1u64
+            }
+            stems[ei] = sm
+            ei += 1u64
+        }
+
+        let t_end = ((b + 1u64).to_f64() * 128.0) / 48000.0
+        while next_frame < AMB_NFRAMES && next_frame.to_f64() / 30.0 <= t_end + 1e-9 {
+            Firmware.db_engine_stage_frame_bytes(e_stage, mut stage_buf)
+            try { child.write_all(stage_buf)? } catch { e => { child.abort(); fail e } }
+            next_frame += 1u64
+        }
+        b += 1u64
+    }
+    while next_frame < AMB_NFRAMES {
+        Firmware.db_engine_stage_frame_bytes(e_stage, mut stage_buf)
+        try { child.write_all(stage_buf)? } catch { e => { child.abort(); fail e } }
+        next_frame += 1u64
+    }
+    child.close_stdin()
+    let exit = child.wait()?
+    if !exit_ok(exit) {
+        std.sys.Stdio.eprintln("ambient: ffmpeg stage failed: ${exit_text(exit)}")
+        return 1u8
+    }
+
+    // Master fade-out over the last 4 seconds
+    let fade_start = AMB_DURATION - 4.0
+    for i in 0..AMB_TOTAL_FRAMES {
+        let t = i.to_f64() / 48000.0
+        if t > fade_start {
+            let u_raw = (t - fade_start) / (AMB_DURATION - fade_start)
+            let u = if u_raw < 1.0 { u_raw } else { 1.0 }
+            let g = 0.5 + 0.5 * std.f64.cos(PI * u)
+            mix_l[i] = (mix_l[i].to_f64() * g).to_f32()
+            mix_r[i] = (mix_r[i].to_f64() * g).to_f32()
+        }
+    }
+
+    // Master drive into the 5 ms lookahead peak limiter
+    for i in 0..AMB_TOTAL_FRAMES {
+        mix_l[i] = (mix_l[i].to_f64() * 1.75).to_f32()
+        mix_r[i] = (mix_r[i].to_f64() * 1.75).to_f32()
+    }
+    limiter(mut mix_l, mut mix_r, 0.80)
+
+    let peak: f64 = 0.0
+    let sum_sq: f64 = 0.0
+    for i in 0..AMB_TOTAL_FRAMES {
+        let l = mix_l[i].to_f64()
+        let r = mix_r[i].to_f64()
+        let a = std.f64.abs(l)
+        let bb = std.f64.abs(r)
+        if a > peak { peak = a }
+        if bb > peak { peak = bb }
+        sum_sq += l * l + r * r
+    }
+    let norm = if peak > 0.0 { 0.89 / peak } else { 1.0 }
+    let rms = std.f64.sqrt(sum_sq / (2.0 * AMB_TOTAL_FRAMES.to_f64())) * norm
+
+    write_wav_stereo(wav_path, mix_l, mix_r, norm)?
+
+    let meta = build_ambient_json(stems, peak, norm, rms)
+    std.sys.write_text(json_path, meta)?
+    let out = meta.clone()
+    out.push("\n")
+    std.sys.Stdio.write_out(std.bytes.of_str(out))?
+    0u8
+}

@@ -1,0 +1,1009 @@
+// SPDX-License-Identifier: MIT
+// Renders the original AI-composed song on seven real RESONANT BODY firmware engines,
+// mixes the stems, captures the stage at 30 fps and writes stage mp4, WAV and JSON.
+namespace demo
+
+const BPM: i32 = 110
+const BEAT: f64 = 60.0 / 110.0
+const BAR: f64 = 4.0 * BEAT
+const BARS: i32 = 24
+const MUSIC_END: f64 = 24.0 * BAR
+const DURATION: f64 = 56.0
+const NFRAMES: u64 = 1680u64
+const TOTAL_FRAMES: u64 = 2688000u64
+
+@derive(Copy)
+struct LeadNote {
+    beat: f64,
+    note: i32,
+    dur: f64,
+}
+
+@derive(Copy)
+struct LeadBar {
+    notes: [LeadNote; 8],
+    len: u32,
+}
+
+const ZN: LeadNote = LeadNote { beat: 0.0, note: 0, dur: 0.0 }
+
+const LEAD_BARS: [LeadBar; 24] = [
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 69, dur: 0.5 }, LeadNote { beat: 0.5, note: 74, dur: 0.5 },
+        LeadNote { beat: 1.0, note: 77, dur: 0.5 }, LeadNote { beat: 1.5, note: 81, dur: 0.5 },
+        LeadNote { beat: 2.0, note: 77, dur: 0.5 }, LeadNote { beat: 2.5, note: 74, dur: 0.5 },
+        LeadNote { beat: 3.0, note: 69, dur: 0.9 }, ZN,
+    ], len: 7u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 72, dur: 0.9 }, LeadNote { beat: 1.0, note: 69, dur: 0.9 },
+        LeadNote { beat: 2.0, note: 65, dur: 0.5 }, LeadNote { beat: 2.5, note: 69, dur: 0.5 },
+        LeadNote { beat: 3.0, note: 74, dur: 0.9 }, ZN, ZN, ZN,
+    ], len: 5u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 70, dur: 0.5 }, LeadNote { beat: 0.5, note: 74, dur: 0.5 },
+        LeadNote { beat: 1.0, note: 77, dur: 0.5 }, LeadNote { beat: 1.5, note: 74, dur: 0.5 },
+        LeadNote { beat: 2.0, note: 70, dur: 0.9 }, LeadNote { beat: 3.0, note: 74, dur: 0.9 },
+        ZN, ZN,
+    ], len: 6u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 65, dur: 0.5 }, LeadNote { beat: 0.5, note: 70, dur: 0.5 },
+        LeadNote { beat: 1.0, note: 74, dur: 0.5 }, LeadNote { beat: 1.5, note: 77, dur: 0.5 },
+        LeadNote { beat: 2.0, note: 74, dur: 0.9 }, LeadNote { beat: 3.0, note: 69, dur: 0.9 },
+        ZN, ZN,
+    ], len: 6u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 69, dur: 0.75 }, LeadNote { beat: 0.75, note: 65, dur: 0.25 },
+        LeadNote { beat: 1.0, note: 62, dur: 0.5 }, LeadNote { beat: 1.5, note: 65, dur: 0.5 },
+        LeadNote { beat: 2.0, note: 69, dur: 0.75 }, LeadNote { beat: 2.75, note: 72, dur: 0.25 },
+        LeadNote { beat: 3.0, note: 74, dur: 1.0 }, ZN,
+    ], len: 7u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 72, dur: 0.5 }, LeadNote { beat: 0.5, note: 69, dur: 0.5 },
+        LeadNote { beat: 1.0, note: 65, dur: 1.0 }, LeadNote { beat: 2.0, note: 67, dur: 0.5 },
+        LeadNote { beat: 2.5, note: 69, dur: 1.5 }, ZN, ZN, ZN,
+    ], len: 5u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 70, dur: 0.75 }, LeadNote { beat: 0.75, note: 74, dur: 0.25 },
+        LeadNote { beat: 1.0, note: 77, dur: 0.75 }, LeadNote { beat: 1.75, note: 74, dur: 0.25 },
+        LeadNote { beat: 2.0, note: 72, dur: 0.5 }, LeadNote { beat: 2.5, note: 70, dur: 0.5 },
+        LeadNote { beat: 3.0, note: 69, dur: 1.0 }, ZN,
+    ], len: 7u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 67, dur: 0.5 }, LeadNote { beat: 0.5, note: 69, dur: 0.5 },
+        LeadNote { beat: 1.0, note: 70, dur: 1.0 }, LeadNote { beat: 2.0, note: 74, dur: 0.5 },
+        LeadNote { beat: 2.5, note: 72, dur: 1.5 }, ZN, ZN, ZN,
+    ], len: 5u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 69, dur: 0.75 }, LeadNote { beat: 0.75, note: 72, dur: 0.25 },
+        LeadNote { beat: 1.0, note: 77, dur: 0.75 }, LeadNote { beat: 1.75, note: 76, dur: 0.25 },
+        LeadNote { beat: 2.0, note: 74, dur: 0.5 }, LeadNote { beat: 2.5, note: 72, dur: 0.5 },
+        LeadNote { beat: 3.0, note: 69, dur: 1.0 }, ZN,
+    ], len: 7u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 72, dur: 0.5 }, LeadNote { beat: 0.5, note: 74, dur: 0.5 },
+        LeadNote { beat: 1.0, note: 77, dur: 1.0 }, LeadNote { beat: 2.0, note: 76, dur: 0.5 },
+        LeadNote { beat: 2.5, note: 72, dur: 1.5 }, ZN, ZN, ZN,
+    ], len: 5u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 67, dur: 0.75 }, LeadNote { beat: 0.75, note: 72, dur: 0.25 },
+        LeadNote { beat: 1.0, note: 76, dur: 0.75 }, LeadNote { beat: 1.75, note: 74, dur: 0.25 },
+        LeadNote { beat: 2.0, note: 72, dur: 0.5 }, LeadNote { beat: 2.5, note: 67, dur: 0.5 },
+        LeadNote { beat: 3.0, note: 69, dur: 1.0 }, ZN,
+    ], len: 7u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 70, dur: 0.5 }, LeadNote { beat: 0.5, note: 69, dur: 0.5 },
+        LeadNote { beat: 1.0, note: 67, dur: 0.5 }, LeadNote { beat: 1.5, note: 64, dur: 0.5 },
+        LeadNote { beat: 2.0, note: 62, dur: 1.0 }, LeadNote { beat: 3.0, note: 69, dur: 1.0 },
+        ZN, ZN,
+    ], len: 6u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 74, dur: 0.75 }, LeadNote { beat: 0.75, note: 77, dur: 0.25 },
+        LeadNote { beat: 1.0, note: 79, dur: 0.5 }, LeadNote { beat: 1.5, note: 74, dur: 0.5 },
+        LeadNote { beat: 2.0, note: 70, dur: 0.5 }, LeadNote { beat: 2.5, note: 72, dur: 0.5 },
+        LeadNote { beat: 3.0, note: 74, dur: 1.0 }, ZN,
+    ], len: 7u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 76, dur: 0.75 }, LeadNote { beat: 0.75, note: 79, dur: 0.25 },
+        LeadNote { beat: 1.0, note: 76, dur: 0.5 }, LeadNote { beat: 1.5, note: 72, dur: 0.5 },
+        LeadNote { beat: 2.0, note: 74, dur: 0.5 }, LeadNote { beat: 2.5, note: 76, dur: 0.5 },
+        LeadNote { beat: 3.0, note: 79, dur: 1.0 }, ZN,
+    ], len: 7u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 81, dur: 0.75 }, LeadNote { beat: 0.75, note: 77, dur: 0.25 },
+        LeadNote { beat: 1.0, note: 74, dur: 0.5 }, LeadNote { beat: 1.5, note: 77, dur: 0.5 },
+        LeadNote { beat: 2.0, note: 81, dur: 0.75 }, LeadNote { beat: 2.75, note: 79, dur: 0.25 },
+        LeadNote { beat: 3.0, note: 77, dur: 1.0 }, ZN,
+    ], len: 7u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 74, dur: 0.5 }, LeadNote { beat: 0.5, note: 72, dur: 0.5 },
+        LeadNote { beat: 1.0, note: 69, dur: 0.5 }, LeadNote { beat: 1.5, note: 74, dur: 0.5 },
+        LeadNote { beat: 2.0, note: 77, dur: 0.5 }, LeadNote { beat: 2.5, note: 76, dur: 0.5 },
+        LeadNote { beat: 3.0, note: 74, dur: 1.0 }, ZN,
+    ], len: 7u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 77, dur: 0.75 }, LeadNote { beat: 0.75, note: 74, dur: 0.25 },
+        LeadNote { beat: 1.0, note: 70, dur: 0.5 }, LeadNote { beat: 1.5, note: 74, dur: 0.5 },
+        LeadNote { beat: 2.0, note: 77, dur: 0.5 }, LeadNote { beat: 2.5, note: 79, dur: 0.5 },
+        LeadNote { beat: 3.0, note: 77, dur: 1.0 }, ZN,
+    ], len: 7u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 76, dur: 0.75 }, LeadNote { beat: 0.75, note: 74, dur: 0.25 },
+        LeadNote { beat: 1.0, note: 72, dur: 0.5 }, LeadNote { beat: 1.5, note: 76, dur: 0.5 },
+        LeadNote { beat: 2.0, note: 79, dur: 0.75 }, LeadNote { beat: 2.75, note: 76, dur: 0.25 },
+        LeadNote { beat: 3.0, note: 74, dur: 1.0 }, ZN,
+    ], len: 7u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 72, dur: 0.75 }, LeadNote { beat: 0.75, note: 77, dur: 0.25 },
+        LeadNote { beat: 1.0, note: 81, dur: 0.75 }, LeadNote { beat: 1.75, note: 79, dur: 0.25 },
+        LeadNote { beat: 2.0, note: 77, dur: 0.5 }, LeadNote { beat: 2.5, note: 76, dur: 0.5 },
+        LeadNote { beat: 3.0, note: 72, dur: 1.0 }, ZN,
+    ], len: 7u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 74, dur: 0.5 }, LeadNote { beat: 0.5, note: 76, dur: 0.5 },
+        LeadNote { beat: 1.0, note: 79, dur: 0.5 }, LeadNote { beat: 1.5, note: 76, dur: 0.5 },
+        LeadNote { beat: 2.0, note: 74, dur: 0.5 }, LeadNote { beat: 2.5, note: 72, dur: 0.5 },
+        LeadNote { beat: 3.0, note: 70, dur: 0.5 }, LeadNote { beat: 3.5, note: 69, dur: 0.5 },
+    ], len: 8u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 74, dur: 1.0 }, LeadNote { beat: 1.0, note: 72, dur: 0.75 },
+        LeadNote { beat: 1.75, note: 69, dur: 0.75 }, LeadNote { beat: 2.5, note: 65, dur: 1.5 },
+        ZN, ZN, ZN, ZN,
+    ], len: 4u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 70, dur: 1.0 }, LeadNote { beat: 1.0, note: 74, dur: 0.75 },
+        LeadNote { beat: 1.75, note: 77, dur: 0.75 }, LeadNote { beat: 2.5, note: 74, dur: 1.5 },
+        ZN, ZN, ZN, ZN,
+    ], len: 4u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 72, dur: 1.0 }, LeadNote { beat: 1.0, note: 77, dur: 0.75 },
+        LeadNote { beat: 1.75, note: 76, dur: 0.75 }, LeadNote { beat: 2.5, note: 72, dur: 1.5 },
+        ZN, ZN, ZN, ZN,
+    ], len: 4u32 },
+    LeadBar { notes: [
+        LeadNote { beat: 0.0, note: 74, dur: 0.75 }, LeadNote { beat: 0.75, note: 69, dur: 0.5 },
+        LeadNote { beat: 1.5, note: 65, dur: 0.5 }, LeadNote { beat: 2.0, note: 62, dur: 4.5 },
+        ZN, ZN, ZN, ZN,
+    ], len: 4u32 },
+]
+
+@derive(Copy)
+struct Chord {
+    pad_note: i32,
+    pad_geom: f64,
+    bass_root: i32,
+    arp: [i32; 4],
+}
+
+// 0 = Dm, 1 = Bb, 2 = F, 3 = C, 4 = A
+const CHORDS: [Chord; 5] = [
+    Chord { pad_note: 50, pad_geom: 0.1, bass_root: 38, arp: [62, 65, 69, 74] },
+    Chord { pad_note: 46, pad_geom: 0.8, bass_root: 34, arp: [58, 62, 65, 70] },
+    Chord { pad_note: 53, pad_geom: 0.8, bass_root: 41, arp: [57, 60, 65, 69] },
+    Chord { pad_note: 48, pad_geom: 0.8, bass_root: 36, arp: [55, 60, 64, 67] },
+    Chord { pad_note: 45, pad_geom: 0.2, bass_root: 33, arp: [57, 60, 64, 69] },
+]
+
+const PROGRESSION: [i32; 24] = [
+    0, 0, 1, 1,
+    0, 0, 1, 1, 2, 2, 3, 3,
+    1, 3, 0, 0, 1, 3, 2, 3,
+    0, 1, 2, 0,
+]
+
+const ARP_PATTERN: [i32; 8] = [0, 1, 2, 3, 2, 1, 2, 3]
+
+// ---- song automation curves ----
+const LEAD_ENV_SHAPE: [CurvePt; 5] = [
+    CurvePt { t: 0.0, v: 0.30 }, CurvePt { t: 4.0 * BAR, v: 0.24 },
+    CurvePt { t: 12.0 * BAR, v: 0.24 }, CurvePt { t: 20.0 * BAR, v: 0.28 },
+    CurvePt { t: 24.0 * BAR, v: 0.30 },
+]
+const LEAD_STRIKE_LEVEL: [CurvePt; 7] = [
+    CurvePt { t: 0.0, v: 0.68 }, CurvePt { t: 2.0 * BAR, v: 0.74 },
+    CurvePt { t: 4.0 * BAR, v: 0.80 }, CurvePt { t: 12.0 * BAR, v: 0.84 },
+    CurvePt { t: 16.0 * BAR, v: 0.86 }, CurvePt { t: 20.0 * BAR, v: 0.78 },
+    CurvePt { t: 24.0 * BAR, v: 0.70 },
+]
+const LEAD_STRIKE_META: [CurvePt; 5] = [
+    CurvePt { t: 0.0, v: 0.35 }, CurvePt { t: 4.0 * BAR, v: 0.32 },
+    CurvePt { t: 12.0 * BAR, v: 0.30 }, CurvePt { t: 20.0 * BAR, v: 0.33 },
+    CurvePt { t: 24.0 * BAR, v: 0.35 },
+]
+const LEAD_STRIKE_TIMBRE: [CurvePt; 5] = [
+    CurvePt { t: 0.0, v: 0.45 }, CurvePt { t: 4.0 * BAR, v: 0.48 },
+    CurvePt { t: 12.0 * BAR, v: 0.50 }, CurvePt { t: 20.0 * BAR, v: 0.46 },
+    CurvePt { t: 24.0 * BAR, v: 0.45 },
+]
+const LEAD_BOW_LEVEL: [CurvePt; 2] = [
+    CurvePt { t: 0.0, v: 0.0 }, CurvePt { t: DURATION, v: 0.0 },
+]
+const LEAD_GEOMETRY: [CurvePt; 10] = [
+    CurvePt { t: 0.0, v: 0.24 }, CurvePt { t: 2.0 * BAR, v: 0.28 },
+    CurvePt { t: 4.0 * BAR, v: 0.30 }, CurvePt { t: 8.0 * BAR, v: 0.34 },
+    CurvePt { t: 12.0 * BAR - 0.05, v: 0.34 }, CurvePt { t: 12.0 * BAR + 0.05, v: 0.12 },
+    CurvePt { t: 16.0 * BAR, v: 0.16 }, CurvePt { t: 20.0 * BAR - 0.05, v: 0.16 },
+    CurvePt { t: 20.0 * BAR + 0.05, v: 0.24 }, CurvePt { t: 24.0 * BAR, v: 0.24 },
+]
+const LEAD_BRIGHTNESS: [CurvePt; 8] = [
+    CurvePt { t: 0.0, v: 0.55 }, CurvePt { t: 2.0 * BAR, v: 0.60 },
+    CurvePt { t: 4.0 * BAR, v: 0.68 }, CurvePt { t: 8.0 * BAR, v: 0.74 },
+    CurvePt { t: 12.0 * BAR, v: 0.76 }, CurvePt { t: 16.0 * BAR, v: 0.80 },
+    CurvePt { t: 20.0 * BAR, v: 0.70 }, CurvePt { t: 24.0 * BAR, v: 0.58 },
+]
+const LEAD_DAMPING: [CurvePt; 8] = [
+    CurvePt { t: 0.0, v: 0.35 }, CurvePt { t: 2.0 * BAR, v: 0.36 },
+    CurvePt { t: 4.0 * BAR, v: 0.38 }, CurvePt { t: 8.0 * BAR, v: 0.40 },
+    CurvePt { t: 12.0 * BAR, v: 0.36 }, CurvePt { t: 16.0 * BAR, v: 0.40 },
+    CurvePt { t: 20.0 * BAR, v: 0.38 }, CurvePt { t: 24.0 * BAR, v: 0.34 },
+]
+const LEAD_POSITION: [CurvePt; 5] = [
+    CurvePt { t: 0.0, v: 0.32 }, CurvePt { t: 4.0 * BAR, v: 0.38 },
+    CurvePt { t: 12.0 * BAR, v: 0.42 }, CurvePt { t: 20.0 * BAR, v: 0.36 },
+    CurvePt { t: 24.0 * BAR, v: 0.30 },
+]
+const LEAD_SPACE: [CurvePt; 8] = [
+    CurvePt { t: 0.0, v: 0.90 }, CurvePt { t: 2.0 * BAR, v: 0.95 },
+    CurvePt { t: 4.0 * BAR, v: 0.98 }, CurvePt { t: 12.0 * BAR, v: 1.02 },
+    CurvePt { t: 16.0 * BAR, v: 1.08 }, CurvePt { t: 20.0 * BAR, v: 1.15 },
+    CurvePt { t: 24.0 * BAR, v: 1.25 }, CurvePt { t: DURATION, v: 1.25 },
+]
+const LEAD_VOLUME: [CurvePt; 6] = [
+    CurvePt { t: 0.0, v: 0.9 }, CurvePt { t: 12.0 * BAR - 0.05, v: 0.9 },
+    CurvePt { t: 12.0 * BAR + 0.05, v: 0.5 }, CurvePt { t: 20.0 * BAR - 0.05, v: 0.5 },
+    CurvePt { t: 20.0 * BAR + 0.05, v: 0.85 }, CurvePt { t: MUSIC_END + 1.0, v: 0.85 },
+]
+
+const PAD_BRIGHTNESS: [CurvePt; 6] = [
+    CurvePt { t: 0.0, v: 0.48 }, CurvePt { t: 4.0 * BAR, v: 0.56 },
+    CurvePt { t: 12.0 * BAR, v: 0.62 }, CurvePt { t: 20.0 * BAR, v: 0.66 },
+    CurvePt { t: 24.0 * BAR, v: 0.56 }, CurvePt { t: DURATION, v: 0.50 },
+]
+const PAD_DAMPING: [CurvePt; 8] = [
+    CurvePt { t: 0.0, v: 0.50 }, CurvePt { t: 4.0 * BAR, v: 0.54 },
+    CurvePt { t: 12.0 * BAR, v: 0.58 }, CurvePt { t: 20.0 * BAR, v: 0.58 },
+    CurvePt { t: 23.0 * BAR, v: 0.58 }, CurvePt { t: 23.0 * BAR + 0.25, v: 0.72 },
+    CurvePt { t: 24.0 * BAR, v: 0.72 }, CurvePt { t: DURATION, v: 0.72 },
+]
+const PAD_SPACE: [CurvePt; 6] = [
+    CurvePt { t: 0.0, v: 0.90 }, CurvePt { t: 4.0 * BAR, v: 0.98 },
+    CurvePt { t: 12.0 * BAR, v: 1.06 }, CurvePt { t: 20.0 * BAR, v: 1.14 },
+    CurvePt { t: 24.0 * BAR, v: 1.35 }, CurvePt { t: DURATION, v: 1.35 },
+]
+const PAD_STRIKE_LEVEL: [CurvePt; 5] = [
+    CurvePt { t: 0.0, v: 0.62 }, CurvePt { t: 4.0 * BAR, v: 0.72 },
+    CurvePt { t: 12.0 * BAR, v: 0.78 }, CurvePt { t: 20.0 * BAR, v: 0.74 },
+    CurvePt { t: 24.0 * BAR, v: 0.60 },
+]
+
+const BASS_BRIGHTNESS: [CurvePt; 5] = [
+    CurvePt { t: 0.0, v: 0.32 }, CurvePt { t: 4.0 * BAR, v: 0.36 },
+    CurvePt { t: 12.0 * BAR, v: 0.42 }, CurvePt { t: 20.0 * BAR, v: 0.36 },
+    CurvePt { t: 24.0 * BAR, v: 0.32 },
+]
+const BASS_DAMPING: [CurvePt; 5] = [
+    CurvePt { t: 0.0, v: 0.18 }, CurvePt { t: 4.0 * BAR, v: 0.20 },
+    CurvePt { t: 12.0 * BAR, v: 0.25 }, CurvePt { t: 20.0 * BAR, v: 0.21 },
+    CurvePt { t: 24.0 * BAR, v: 0.18 },
+]
+const BASS_SPACE: [CurvePt; 4] = [
+    CurvePt { t: 0.0, v: 0.10 }, CurvePt { t: 4.0 * BAR, v: 0.14 },
+    CurvePt { t: 12.0 * BAR, v: 0.18 }, CurvePt { t: 20.0 * BAR, v: 0.14 },
+]
+
+const LEAD_STAGE_SEL: [StageClick; 7] = [
+    StageClick { t: 0.2, x: 715, y: 330 },
+    StageClick { t: 4.0 * BAR + 0.1, x: 835, y: 255 },
+    StageClick { t: 8.0 * BAR + 0.1, x: 650, y: 455 },
+    StageClick { t: 12.0 * BAR + 0.1, x: 715, y: 330 },
+    StageClick { t: 16.0 * BAR + 0.1, x: 830, y: 455 },
+    StageClick { t: 20.0 * BAR + 0.1, x: 650, y: 455 },
+    StageClick { t: 23.0 * BAR + 0.1, x: 830, y: 455 },
+]
+
+struct Stem {
+    gain: f64,
+    sum_sq: f64,
+    peak: f64,
+    sec_sum_sq: [f64; 5],
+    sec_count: [u32; 5],
+    sec_peak: [f32; 5],
+    bad: u64,
+    first_bad: f64,
+    has_bad: bool,
+}
+
+pub fn song_sec_at(t: f64) -> u64 {
+    if t < 4.0 * BAR { 0u64 }
+    else if t < 12.0 * BAR { 1u64 }
+    else if t < 20.0 * BAR { 2u64 }
+    else if t < 24.0 * BAR { 3u64 }
+    else { 4u64 }
+}
+
+fn setp(e: i32, p: i32, v: f32) needs { Firmware } {
+    Firmware.db_engine_param_set(e, p, v)
+}
+
+fn set_base_patches(lead: i32, pad: i32, bass: i32, arp: i32, kick: i32, snare: i32, hat: i32) needs { Firmware } {
+    // Lead / stage engine
+    setp(lead, P_BOW_LEVEL, 0.0)
+    setp(lead, P_BLOW_LEVEL, 0.0)
+    setp(lead, P_COARSE, 0.0)
+    setp(lead, P_FINE, 0.0)
+    setp(lead, P_FM, 0.0)
+    setp(lead, P_BLOW_META, 0.5)
+    setp(lead, P_BOW_TIMBRE, 0.5)
+    setp(lead, P_BLOW_TIMBRE, 0.5)
+    setp(lead, P_MOD_RATE, 0.45)
+    setp(lead, P_MOD_OFFSET, 0.30)
+    setp(lead, P_REVERB_DIFFUSION, 0.62)
+    setp(lead, P_REVERB_LP, 0.72)
+    setp(lead, P_VOLUME, 0.9)
+
+    // Pad engine (STRINGS model)
+    setp(pad, P_MODEL, 2.0)
+    setp(pad, P_ENV_SHAPE, 0.55)
+    setp(pad, P_BOW_LEVEL, 0.0)
+    setp(pad, P_BLOW_LEVEL, 0.0)
+    setp(pad, P_STRIKE_LEVEL, 0.76)
+    setp(pad, P_STRIKE_META, 0.34)
+    setp(pad, P_STRIKE_TIMBRE, 0.42)
+    setp(pad, P_COARSE, 0.0)
+    setp(pad, P_FINE, 0.0)
+    setp(pad, P_FM, 0.0)
+    setp(pad, P_BLOW_META, 0.5)
+    setp(pad, P_BOW_TIMBRE, 0.5)
+    setp(pad, P_BLOW_TIMBRE, 0.5)
+    setp(pad, P_BRIGHTNESS, 0.55)
+    setp(pad, P_DAMPING, 0.54)
+    setp(pad, P_POSITION, 0.35)
+    setp(pad, P_SPACE, 0.98)
+    setp(pad, P_MOD_RATE, 0.42)
+    setp(pad, P_MOD_OFFSET, 0.35)
+    setp(pad, P_REVERB_DIFFUSION, 0.66)
+    setp(pad, P_REVERB_LP, 0.72)
+    setp(pad, P_VOLUME, 1.0)
+
+    // Bass engine
+    setp(bass, P_MODEL, 0.0)
+    setp(bass, P_ENV_SHAPE, 0.18)
+    setp(bass, P_BOW_LEVEL, 0.0)
+    setp(bass, P_BLOW_LEVEL, 0.0)
+    setp(bass, P_STRIKE_LEVEL, 0.90)
+    setp(bass, P_STRIKE_META, 0.30)
+    setp(bass, P_STRIKE_TIMBRE, 0.24)
+    setp(bass, P_COARSE, 0.0)
+    setp(bass, P_FINE, 0.0)
+    setp(bass, P_FM, 0.0)
+    setp(bass, P_BLOW_META, 0.5)
+    setp(bass, P_BOW_TIMBRE, 0.5)
+    setp(bass, P_BLOW_TIMBRE, 0.5)
+    setp(bass, P_GEOMETRY, 0.12)
+    setp(bass, P_BRIGHTNESS, 0.35)
+    setp(bass, P_DAMPING, 0.20)
+    setp(bass, P_POSITION, 0.22)
+    setp(bass, P_SPACE, 0.16)
+    setp(bass, P_MOD_RATE, 0.30)
+    setp(bass, P_MOD_OFFSET, 0.25)
+    setp(bass, P_REVERB_DIFFUSION, 0.45)
+    setp(bass, P_REVERB_LP, 0.50)
+    setp(bass, P_VOLUME, 0.40)
+
+    // Arp engine (chorus motion)
+    setp(arp, P_MODEL, 0.0)
+    setp(arp, P_ENV_SHAPE, 0.19)
+    setp(arp, P_BOW_LEVEL, 0.0)
+    setp(arp, P_BLOW_LEVEL, 0.0)
+    setp(arp, P_STRIKE_LEVEL, 0.70)
+    setp(arp, P_STRIKE_META, 0.35)
+    setp(arp, P_STRIKE_TIMBRE, 0.56)
+    setp(arp, P_COARSE, 0.0)
+    setp(arp, P_FINE, 0.0)
+    setp(arp, P_FM, 0.0)
+    setp(arp, P_BLOW_META, 0.5)
+    setp(arp, P_BOW_TIMBRE, 0.5)
+    setp(arp, P_BLOW_TIMBRE, 0.5)
+    setp(arp, P_GEOMETRY, 0.25)
+    setp(arp, P_BRIGHTNESS, 0.78)
+    setp(arp, P_DAMPING, 0.30)
+    setp(arp, P_POSITION, 0.45)
+    setp(arp, P_SPACE, 0.95)
+    setp(arp, P_MOD_RATE, 0.4)
+    setp(arp, P_MOD_OFFSET, 0.3)
+    setp(arp, P_REVERB_DIFFUSION, 0.62)
+    setp(arp, P_REVERB_LP, 0.72)
+    setp(arp, P_VOLUME, 1.0)
+
+    // Percussion engines (percBase + overrides)
+    setp(kick, P_COARSE, 0.0)
+    setp(kick, P_FINE, 0.0)
+    setp(kick, P_FM, 0.0)
+    setp(kick, P_BOW_LEVEL, 0.0)
+    setp(kick, P_BOW_TIMBRE, 0.5)
+    setp(kick, P_REVERB_DIFFUSION, 0.5)
+    setp(kick, P_REVERB_LP, 0.6)
+    setp(kick, P_MOD_RATE, 0.5)
+    setp(kick, P_MOD_OFFSET, 0.3)
+    setp(kick, P_VOLUME, 0.40)
+    setp(kick, P_MODEL, 0.0)
+    setp(kick, P_ENV_SHAPE, 0.15)
+    setp(kick, P_STRIKE_LEVEL, 0.95)
+    setp(kick, P_STRIKE_META, 0.28)
+    setp(kick, P_STRIKE_TIMBRE, 0.12)
+    setp(kick, P_BLOW_LEVEL, 0.0)
+    setp(kick, P_BLOW_META, 0.5)
+    setp(kick, P_BLOW_TIMBRE, 0.5)
+    setp(kick, P_GEOMETRY, 0.05)
+    setp(kick, P_BRIGHTNESS, 0.28)
+    setp(kick, P_DAMPING, 0.26)
+    setp(kick, P_POSITION, 0.25)
+    setp(kick, P_SPACE, 0.08)
+
+    setp(snare, P_COARSE, 0.0)
+    setp(snare, P_FINE, 0.0)
+    setp(snare, P_FM, 0.0)
+    setp(snare, P_BOW_LEVEL, 0.0)
+    setp(snare, P_BOW_TIMBRE, 0.5)
+    setp(snare, P_REVERB_DIFFUSION, 0.5)
+    setp(snare, P_REVERB_LP, 0.6)
+    setp(snare, P_MOD_RATE, 0.5)
+    setp(snare, P_MOD_OFFSET, 0.3)
+    setp(snare, P_VOLUME, 0.15)
+    setp(snare, P_MODEL, 0.0)
+    setp(snare, P_ENV_SHAPE, 0.24)
+    setp(snare, P_STRIKE_LEVEL, 0.55)
+    setp(snare, P_STRIKE_META, 0.68)
+    setp(snare, P_STRIKE_TIMBRE, 0.60)
+    setp(snare, P_BLOW_LEVEL, 0.65)
+    setp(snare, P_BLOW_META, 0.55)
+    setp(snare, P_BLOW_TIMBRE, 0.85)
+    setp(snare, P_GEOMETRY, 0.42)
+    setp(snare, P_BRIGHTNESS, 0.75)
+    setp(snare, P_DAMPING, 0.12)
+    setp(snare, P_POSITION, 0.50)
+    setp(snare, P_SPACE, 0.30)
+
+    setp(hat, P_COARSE, 0.0)
+    setp(hat, P_FINE, 0.0)
+    setp(hat, P_FM, 0.0)
+    setp(hat, P_BOW_LEVEL, 0.0)
+    setp(hat, P_BOW_TIMBRE, 0.5)
+    setp(hat, P_REVERB_DIFFUSION, 0.5)
+    setp(hat, P_REVERB_LP, 0.6)
+    setp(hat, P_MOD_RATE, 0.5)
+    setp(hat, P_MOD_OFFSET, 0.3)
+    setp(hat, P_VOLUME, 0.12)
+    setp(hat, P_MODEL, 0.0)
+    setp(hat, P_ENV_SHAPE, 0.12)
+    setp(hat, P_STRIKE_LEVEL, 0.0)
+    setp(hat, P_STRIKE_META, 0.70)
+    setp(hat, P_STRIKE_TIMBRE, 0.90)
+    setp(hat, P_BLOW_LEVEL, 0.90)
+    setp(hat, P_BLOW_META, 0.50)
+    setp(hat, P_BLOW_TIMBRE, 0.95)
+    setp(hat, P_GEOMETRY, 0.55)
+    setp(hat, P_BRIGHTNESS, 0.90)
+    setp(hat, P_DAMPING, 0.06)
+    setp(hat, P_POSITION, 0.50)
+    setp(hat, P_SPACE, 0.30)
+}
+
+fn kick_at(mut evs: Vec<FwEvent>, bar: u64, beat: f64) {
+    let t0 = bar.to_f64() * BAR + beat * BEAT + 0.004
+    add_note(mut evs, t0, 28, 1, 0.92)
+    add_note(mut evs, t0 + 0.44 * BEAT, 28, 0, 0.0)
+}
+
+fn snare_at(mut evs: Vec<FwEvent>, bar: u64, beat: f64) {
+    let t0 = bar.to_f64() * BAR + beat * BEAT + 0.004
+    add_note(mut evs, t0, 62, 1, 0.78)
+    add_note(mut evs, t0 + 0.22 * BEAT, 62, 0, 0.0)
+}
+
+fn hat_at(mut evs: Vec<FwEvent>, bar: u64, beat: f64, vel: f64) {
+    let t0 = bar.to_f64() * BAR + beat * BEAT + 0.005
+    add_note(mut evs, t0, 84, 1, vel)
+    add_note(mut evs, t0 + 0.12 * BEAT, 84, 0, 0.0)
+}
+
+fn schedule_lead(mut evs: Vec<FwEvent>) {
+    for bar in 0..24 {
+        let sec: i32 = if bar < 4 { 0 } else if bar < 12 { 1 } else if bar < 20 { 2 } else { 3 }
+        let b = LEAD_BARS[bar]
+        for k in 0..b.len.to_u64() {
+            let n = b.notes[k]
+            let t0 = bar.to_f64() * BAR + n.beat * BEAT + 0.006
+            let hold = n.dur * BEAT * 0.92
+            let t1 = t0 + (if hold > 0.08 { hold } else { 0.08 })
+            let vel: f64 = if sec == 0 { 0.58 } else if sec == 1 { 0.78 } else if sec == 2 { 0.84 } else { 0.72 }
+            if std.f64.abs(n.beat - js_round_f64(n.beat)) < 1e-6 {
+                vel += 0.04
+            }
+            add_note(mut evs, t0, n.note, 1, if vel > 1.0 { 1.0 } else { vel })
+            add_note(mut evs, t1 - 0.006, n.note, 0, 0.0)
+        }
+    }
+    add_param(mut evs, 12.0 * BAR - 0.02, P_MODEL, 1.0)
+    add_param(mut evs, 20.0 * BAR - 0.02, P_MODEL, 0.0)
+    add_param(mut evs, 20.0 * BAR + 0.02, P_BOW_LEVEL, 0.0)
+}
+
+fn schedule_pad(mut evs: Vec<FwEvent>) {
+    let seg_start: u64 = 0u64
+    for bar in 0..=24 {
+        let change = bar == 24u64
+        if !change && bar > 0u64 {
+            if PROGRESSION[bar] != PROGRESSION[bar - 1u64] {
+                change = true
+            }
+        }
+        if change {
+            let ch = CHORDS[PROGRESSION[seg_start].to_u64()]
+            let t0 = seg_start.to_f64() * BAR + 0.015
+            let is_last = bar == 24u64
+            let t1 = if is_last { MUSIC_END + 1.8 } else { bar.to_f64() * BAR - 0.05 }
+            add_param(mut evs, t0 - 0.006, P_GEOMETRY, ch.pad_geom)
+            add_note(mut evs, t0, ch.pad_note, 1, 0.82)
+            add_note(mut evs, t1, ch.pad_note, 0, 0.0)
+            seg_start = bar
+        }
+    }
+}
+
+fn bass_note(mut evs: Vec<FwEvent>, bar: u64, beat: f64, note: i32, dur: f64) {
+    let t0 = bar.to_f64() * BAR + beat * BEAT + 0.006
+    let hold = dur * BEAT * 0.9
+    let t1 = t0 + (if hold > 0.09 { hold } else { 0.09 })
+    add_note(mut evs, t0, note, 1, 0.88)
+    add_note(mut evs, t1 - 0.006, note, 0, 0.0)
+}
+
+fn schedule_bass(mut evs: Vec<FwEvent>) {
+    for bar in 0..24 {
+        let root = CHORDS[PROGRESSION[bar].to_u64()].bass_root
+        if bar < 4 {
+            bass_note(mut evs, bar, 0.0, root, 1.8)
+            bass_note(mut evs, bar, 2.0, root, 1.8)
+        } else if bar < 12 {
+            bass_note(mut evs, bar, 0.0, root, 0.9)
+            bass_note(mut evs, bar, 1.5, root, 0.4)
+            bass_note(mut evs, bar, 2.0, root + 7, 0.9)
+            bass_note(mut evs, bar, 3.0, root, 0.4)
+            bass_note(mut evs, bar, 3.5, root + 12, 0.4)
+        } else if bar < 20 {
+            bass_note(mut evs, bar, 0.0, root, 0.9)
+            bass_note(mut evs, bar, 1.0, root, 0.4)
+            bass_note(mut evs, bar, 1.5, root + 12, 0.4)
+            bass_note(mut evs, bar, 2.0, root, 0.9)
+            bass_note(mut evs, bar, 2.75, root + 7, 0.4)
+            bass_note(mut evs, bar, 3.5, root + 12, 0.4)
+        } else if bar < 23 {
+            bass_note(mut evs, bar, 0.0, root, 1.8)
+            bass_note(mut evs, bar, 2.0, root, 1.8)
+        } else {
+            bass_note(mut evs, bar, 0.0, root, 3.5)
+        }
+    }
+}
+
+fn schedule_arp(mut evs: Vec<FwEvent>) {
+    for bar in 12..20 {
+        let ch = CHORDS[PROGRESSION[bar].to_u64()]
+        for i in 0..8 {
+            let beat = i.to_f64() * 0.5
+            let note = ch.arp[ARP_PATTERN[i].to_u64()]
+            let t0 = bar.to_f64() * BAR + beat * BEAT + 0.008
+            let t1 = t0 + 0.42 * BEAT
+            let vel: f64 = if i % 2 == 0 { 0.58 } else { 0.42 }
+            add_note(mut evs, t0, note, 1, vel)
+            add_note(mut evs, t1, note, 0, 0.0)
+        }
+    }
+}
+
+fn schedule_kick(mut evs: Vec<FwEvent>) {
+    for bar in 0..24 {
+        if bar < 4 {
+            kick_at(mut evs, bar, 0.0)
+            kick_at(mut evs, bar, 2.0)
+        } else if bar < 12 {
+            kick_at(mut evs, bar, 0.0)
+            if bar % 2 != 0 { kick_at(mut evs, bar, 1.5) }
+            kick_at(mut evs, bar, 2.0)
+        } else if bar < 20 {
+            kick_at(mut evs, bar, 0.0)
+            kick_at(mut evs, bar, 1.5)
+            kick_at(mut evs, bar, 2.0)
+            kick_at(mut evs, bar, 3.5)
+        } else if bar < 23 {
+            kick_at(mut evs, bar, 0.0)
+            kick_at(mut evs, bar, 2.0)
+        } else {
+            kick_at(mut evs, bar, 0.0)
+        }
+    }
+}
+
+fn schedule_snare(mut evs: Vec<FwEvent>) {
+    for bar in 0..24 {
+        if bar < 4 {
+            continue
+        } else if bar < 19 {
+            snare_at(mut evs, bar, 1.0)
+            snare_at(mut evs, bar, 3.0)
+        } else if bar == 19 {
+            snare_at(mut evs, bar, 1.0)
+            snare_at(mut evs, bar, 3.0)
+            snare_at(mut evs, bar, 3.25)
+            snare_at(mut evs, bar, 3.5)
+            snare_at(mut evs, bar, 3.75)
+        } else if bar < 23 {
+            snare_at(mut evs, bar, 1.0)
+            snare_at(mut evs, bar, 3.0)
+        }
+    }
+}
+
+fn schedule_hat(mut evs: Vec<FwEvent>) {
+    for bar in 0..24 {
+        if bar < 2 {
+            hat_at(mut evs, bar, 0.0, 0.38)
+            hat_at(mut evs, bar, 1.0, 0.30)
+            hat_at(mut evs, bar, 2.0, 0.38)
+            hat_at(mut evs, bar, 3.0, 0.30)
+        } else if bar < 4 {
+            let i: i32 = 0
+            while i < 8 {
+                hat_at(mut evs, bar, i.to_f64() * 0.5, if i % 2 == 0 { 0.35 } else { 0.26 })
+                i += 1
+            }
+        } else if bar < 12 {
+            hat_at(mut evs, bar, 0.0, 0.58)
+            hat_at(mut evs, bar, 0.5, 0.34)
+            hat_at(mut evs, bar, 1.0, 0.48)
+            hat_at(mut evs, bar, 1.5, 0.34)
+            hat_at(mut evs, bar, 2.0, 0.58)
+            hat_at(mut evs, bar, 2.5, 0.34)
+            hat_at(mut evs, bar, 3.0, 0.48)
+            hat_at(mut evs, bar, 3.5, 0.34)
+        } else if bar < 20 {
+            let i: i32 = 0
+            while i < 16 {
+                let v: f64 = if i % 4 == 0 { 0.58 } else if i % 2 == 0 { 0.40 } else { 0.28 }
+                hat_at(mut evs, bar, i.to_f64() * 0.25, v)
+                i += 1
+            }
+        } else if bar < 23 {
+            hat_at(mut evs, bar, 0.0, 0.42)
+            hat_at(mut evs, bar, 0.5, 0.28)
+            hat_at(mut evs, bar, 1.0, 0.38)
+            hat_at(mut evs, bar, 1.5, 0.28)
+            hat_at(mut evs, bar, 2.0, 0.42)
+            hat_at(mut evs, bar, 2.5, 0.28)
+            hat_at(mut evs, bar, 3.0, 0.38)
+            hat_at(mut evs, bar, 3.5, 0.28)
+        } else {
+            hat_at(mut evs, bar, 0.0, 0.38)
+            hat_at(mut evs, bar, 1.0, 0.30)
+            hat_at(mut evs, bar, 2.0, 0.34)
+            hat_at(mut evs, bar, 3.0, 0.26)
+        }
+    }
+}
+
+fn update_song_curves(
+    e_lead: i32,
+    e_pad: i32,
+    e_bass: i32,
+    t: f64,
+    force: bool,
+    mut lead: [f64; 11],
+    mut pad: [f64; 4],
+    mut bass: [f64; 3],
+) needs { Firmware } {
+    let (v0, c0) = curve_step(e_lead, P_ENV_SHAPE, LEAD_ENV_SHAPE, t, lead[0], force, 0.0008)
+    if c0 { lead[0] = v0 }
+    let (v1, c1) = curve_step(e_lead, P_STRIKE_LEVEL, LEAD_STRIKE_LEVEL, t, lead[1], force, 0.0008)
+    if c1 { lead[1] = v1 }
+    let (v2, c2) = curve_step(e_lead, P_STRIKE_META, LEAD_STRIKE_META, t, lead[2], force, 0.0008)
+    if c2 { lead[2] = v2 }
+    let (v3, c3) = curve_step(e_lead, P_STRIKE_TIMBRE, LEAD_STRIKE_TIMBRE, t, lead[3], force, 0.0008)
+    if c3 { lead[3] = v3 }
+    let (v4, c4) = curve_step(e_lead, P_BOW_LEVEL, LEAD_BOW_LEVEL, t, lead[4], force, 0.0008)
+    if c4 { lead[4] = v4 }
+    let (v5, c5) = curve_step(e_lead, P_GEOMETRY, LEAD_GEOMETRY, t, lead[5], force, 0.0008)
+    if c5 { lead[5] = v5 }
+    let (v6, c6) = curve_step(e_lead, P_BRIGHTNESS, LEAD_BRIGHTNESS, t, lead[6], force, 0.0008)
+    if c6 { lead[6] = v6 }
+    let (v7, c7) = curve_step(e_lead, P_DAMPING, LEAD_DAMPING, t, lead[7], force, 0.0008)
+    if c7 { lead[7] = v7 }
+    let (v8, c8) = curve_step(e_lead, P_POSITION, LEAD_POSITION, t, lead[8], force, 0.0008)
+    if c8 { lead[8] = v8 }
+    let (v9, c9) = curve_step(e_lead, P_SPACE, LEAD_SPACE, t, lead[9], force, 0.0008)
+    if c9 { lead[9] = v9 }
+    let (v10, c10) = curve_step(e_lead, P_VOLUME, LEAD_VOLUME, t, lead[10], force, 0.0008)
+    if c10 { lead[10] = v10 }
+
+    let (p0, pc0) = curve_step(e_pad, P_BRIGHTNESS, PAD_BRIGHTNESS, t, pad[0], force, 0.0008)
+    if pc0 { pad[0] = p0 }
+    let (p1, pc1) = curve_step(e_pad, P_DAMPING, PAD_DAMPING, t, pad[1], force, 0.0008)
+    if pc1 { pad[1] = p1 }
+    let (p2, pc2) = curve_step(e_pad, P_SPACE, PAD_SPACE, t, pad[2], force, 0.0008)
+    if pc2 { pad[2] = p2 }
+    let (p3, pc3) = curve_step(e_pad, P_STRIKE_LEVEL, PAD_STRIKE_LEVEL, t, pad[3], force, 0.0008)
+    if pc3 { pad[3] = p3 }
+
+    let (b0, bc0) = curve_step(e_bass, P_BRIGHTNESS, BASS_BRIGHTNESS, t, bass[0], force, 0.0008)
+    if bc0 { bass[0] = b0 }
+    let (b1, bc1) = curve_step(e_bass, P_DAMPING, BASS_DAMPING, t, bass[1], force, 0.0008)
+    if bc1 { bass[1] = b1 }
+    let (b2, bc2) = curve_step(e_bass, P_SPACE, BASS_SPACE, t, bass[2], force, 0.0008)
+    if bc2 { bass[2] = b2 }
+}
+
+fn push_song_section(mut s: str, name: str, start: f64, end: f64, last: bool) {
+    s.push("    {\n")
+    s.push("      \"name\": ")
+    json_str(mut s, name)
+    s.push(",\n      \"start\": ")
+    json_num(mut s, start)
+    s.push(",\n      \"end\": ")
+    json_num(mut s, end)
+    s.push("\n    }")
+    if !last { s.push(",") }
+    s.push("\n")
+}
+
+fn push_song_stem(mut s: str, name: str, st: Stem, total_frames: f64, last: bool) {
+    s.push("    \"$name\": {\n")
+    s.push("      \"gain\": ")
+    json_num(mut s, st.gain)
+    s.push(",\n      \"peak\": ")
+    json_r4(mut s, st.peak)
+    s.push(",\n      \"rms\": ")
+    json_r4(mut s, std.f64.sqrt(st.sum_sq / total_frames))
+    s.push(",\n      \"bad\": ")
+    std.text.push_u64(mut s, st.bad)
+    s.push(",\n      \"firstBad\": ")
+    if st.has_bad { json_num(mut s, st.first_bad) } else { s.push("null") }
+    s.push(",\n      \"secRms\": [\n")
+    for k in 0..5u64 {
+        let cnt = st.sec_count[k]
+        let denom = if cnt > 0u32 { cnt.to_f64() } else { 1.0 }
+        s.push("        ")
+        json_r4(mut s, std.f64.sqrt(st.sec_sum_sq[k] / denom))
+        if k < 4u64 { s.push(",") }
+        s.push("\n")
+    }
+    s.push("      ],\n      \"secPeak\": [\n")
+    for k in 0..5u64 {
+        s.push("        ")
+        json_r4(mut s, st.sec_peak[k].to_f64())
+        if k < 4u64 { s.push(",") }
+        s.push("\n")
+    }
+    s.push("      ]\n    }")
+    if !last { s.push(",") }
+    s.push("\n")
+}
+
+fn build_song_json(stems: [Stem], peak: f64, norm: f64, rms: f64) -> str {
+    let total_frames = TOTAL_FRAMES.to_f64()
+    let s = ""
+    s.push("{\n  \"bpm\": ")
+    std.text.push_i64(mut s, BPM.to_i64())
+    s.push(",\n  \"beat\": ")
+    json_num(mut s, BEAT)
+    s.push(",\n  \"bar\": ")
+    json_num(mut s, BAR)
+    s.push(",\n  \"bars\": ")
+    std.text.push_i64(mut s, BARS.to_i64())
+    s.push(",\n  \"musicEnd\": ")
+    json_num(mut s, MUSIC_END)
+    s.push(",\n  \"duration\": ")
+    json_num(mut s, DURATION)
+    s.push(",\n  \"frames\": ")
+    std.text.push_u64(mut s, NFRAMES)
+    s.push(",\n  \"fps\": 30,\n  \"key\": \"D minor\",\n  \"title\": \"Resonant Body — Autopilot\",\n  \"sections\": [\n")
+    push_song_section(mut s, "INTRO", 0.0, 4.0 * BAR, false)
+    push_song_section(mut s, "VERSE", 4.0 * BAR, 12.0 * BAR, false)
+    push_song_section(mut s, "CHORUS", 12.0 * BAR, 20.0 * BAR, false)
+    push_song_section(mut s, "OUTRO", 20.0 * BAR, 24.0 * BAR, false)
+    push_song_section(mut s, "TAIL", 24.0 * BAR, DURATION, true)
+    s.push("  ],\n  \"stems\": {\n")
+    push_song_stem(mut s, "lead", stems[0], total_frames, false)
+    push_song_stem(mut s, "pad", stems[1], total_frames, false)
+    push_song_stem(mut s, "bass", stems[2], total_frames, false)
+    push_song_stem(mut s, "arp", stems[3], total_frames, false)
+    push_song_stem(mut s, "kick", stems[4], total_frames, false)
+    push_song_stem(mut s, "snare", stems[5], total_frames, false)
+    push_song_stem(mut s, "hat", stems[6], total_frames, true)
+    s.push("  },\n  \"mix\": {\n    \"peak\": ")
+    json_r4(mut s, peak)
+    s.push(",\n    \"norm\": ")
+    json_r4(mut s, norm)
+    s.push(",\n    \"rms\": ")
+    json_r4(mut s, rms)
+    s.push("\n  }\n}")
+    s
+}
+
+pub fn render_song(out_dir: str) -> u8 needs { Firmware, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, audio.Error } {
+    std.sys.Fs.make_dir_all(out_dir)?
+    let stage_path = std.path.join(out_dir, "resonant_body_stage.mp4")
+    let wav_path = std.path.join(out_dir, "resonant_body_song.wav")
+    let json_path = std.path.join(out_dir, "resonant_body_song.json")
+
+    // Seven independent firmware engines
+    let e_lead = Firmware.db_engine_create()
+    let e_pad = Firmware.db_engine_create()
+    let e_bass = Firmware.db_engine_create()
+    let e_arp = Firmware.db_engine_create()
+    let e_kick = Firmware.db_engine_create()
+    let e_snare = Firmware.db_engine_create()
+    let e_hat = Firmware.db_engine_create()
+    set_base_patches(e_lead, e_pad, e_bass, e_arp, e_kick, e_snare, e_hat)
+
+    // Score events
+    let lead_ev: Vec<FwEvent> = []
+    let pad_ev: Vec<FwEvent> = []
+    let bass_ev: Vec<FwEvent> = []
+    let arp_ev: Vec<FwEvent> = []
+    let kick_ev: Vec<FwEvent> = []
+    let snare_ev: Vec<FwEvent> = []
+    let hat_ev: Vec<FwEvent> = []
+    schedule_lead(mut lead_ev)
+    schedule_pad(mut pad_ev)
+    schedule_bass(mut bass_ev)
+    schedule_arp(mut arp_ev)
+    schedule_kick(mut kick_ev)
+    schedule_snare(mut snare_ev)
+    schedule_hat(mut hat_ev)
+    sort_events(mut lead_ev)
+    sort_events(mut pad_ev)
+    sort_events(mut bass_ev)
+    sort_events(mut arp_ev)
+    sort_events(mut kick_ev)
+    sort_events(mut snare_ev)
+    sort_events(mut hat_ev)
+    let clicks: Vec<StageClick> = []
+    for c in LEAD_STAGE_SEL {
+        add_click(mut clicks, c.t, c.x, c.y)
+    }
+    sort_clicks(mut clicks)
+
+    let mix_l: Vec<f32> = Vec.filled<f32>(TOTAL_FRAMES, 0.0f32)
+    let mix_r: Vec<f32> = Vec.filled<f32>(TOTAL_FRAMES, 0.0f32)
+
+    let stems: Vec<Stem> = Vec.with_capacity<Stem>(7u64)
+    stems.push(Stem { gain: 0.72, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 5], sec_count: [0u32; 5], sec_peak: [0.0; 5], bad: 0u64, first_bad: 0.0, has_bad: false })
+    stems.push(Stem { gain: 0.75, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 5], sec_count: [0u32; 5], sec_peak: [0.0; 5], bad: 0u64, first_bad: 0.0, has_bad: false })
+    stems.push(Stem { gain: 1.00, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 5], sec_count: [0u32; 5], sec_peak: [0.0; 5], bad: 0u64, first_bad: 0.0, has_bad: false })
+    stems.push(Stem { gain: 0.70, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 5], sec_count: [0u32; 5], sec_peak: [0.0; 5], bad: 0u64, first_bad: 0.0, has_bad: false })
+    stems.push(Stem { gain: 0.80, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 5], sec_count: [0u32; 5], sec_peak: [0.0; 5], bad: 0u64, first_bad: 0.0, has_bad: false })
+    stems.push(Stem { gain: 0.80, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 5], sec_count: [0u32; 5], sec_peak: [0.0; 5], bad: 0u64, first_bad: 0.0, has_bad: false })
+    stems.push(Stem { gain: 0.80, sum_sq: 0.0, peak: 0.0, sec_sum_sq: [0.0; 5], sec_count: [0u32; 5], sec_peak: [0.0; 5], bad: 0u64, first_bad: 0.0, has_bad: false })
+
+    // Start ffmpeg for real stage RGB565 capture
+    let child = std.sys.spawn_io(stage_ffmpeg_cmd(stage_path), spawn_opts(true))?
+    let stage_buf: Vec<u8> = Vec.zeroed_u8(STAGE_BYTES)
+
+    let eng_ids: [i32; 7] = [e_lead, e_pad, e_bass, e_arp, e_kick, e_snare, e_hat]
+    let ev_idx: [u64; 7] = [0u64; 7]
+    let click_idx: u64 = 0u64
+    let next_frame: u64 = 0u64
+    let lead_st: [f64; 11] = [-999.0; 11]
+    let pad_st: [f64; 4] = [-999.0; 4]
+    let bass_st: [f64; 3] = [-999.0; 3]
+
+    let n_blocks = (TOTAL_FRAMES + 127u64) / 128u64
+    let b: u64 = 0u64
+    while b < n_blocks {
+        let t = (b.to_f64() * 128.0) / 48000.0
+        let force = b == 0u64
+        update_song_curves(e_lead, e_pad, e_bass, t, force, mut lead_st, mut pad_st, mut bass_st)
+        if t >= MUSIC_END + 1.0 {
+            let raw = 1.0 - (t - (MUSIC_END + 1.0)) / 2.6
+            let fade = if raw > 0.0 { raw } else { 0.0 }
+            Firmware.db_engine_param_set(e_lead, P_VOLUME, fade.to_f32())
+            Firmware.db_engine_param_set(e_pad, P_VOLUME, fade.to_f32())
+        }
+        click_idx = run_clicks(e_lead, clicks, click_idx, t)
+        ev_idx[0] = run_events(e_lead, lead_ev, ev_idx[0], t)
+        ev_idx[1] = run_events(e_pad, pad_ev, ev_idx[1], t)
+        ev_idx[2] = run_events(e_bass, bass_ev, ev_idx[2], t)
+        ev_idx[3] = run_events(e_arp, arp_ev, ev_idx[3], t)
+        ev_idx[4] = run_events(e_kick, kick_ev, ev_idx[4], t)
+        ev_idx[5] = run_events(e_snare, snare_ev, ev_idx[5], t)
+        ev_idx[6] = run_events(e_hat, hat_ev, ev_idx[6], t)
+
+        let si = song_sec_at(t)
+        let base = b * 128u64
+        let count = if base + 128u64 <= TOTAL_FRAMES { 128u64 } else { TOTAL_FRAMES - base }
+        let ei: u64 = 0u64
+        while ei < 7u64 {
+            let eng = eng_ids[ei]
+            let l: [f32; 128] = [0.0; 128]
+            let r: [f32; 128] = [0.0; 128]
+            Firmware.db_engine_audio(eng, 128, 0, mut l, mut r)
+            let st = stems[ei]
+            let gain = st.gain
+            let i: u64 = 0u64
+            while i < count {
+                let lv = l[i].to_f64()
+                let rv = r[i].to_f64()
+                if !std.f64.is_finite(lv) || !std.f64.is_finite(rv) {
+                    if !st.has_bad {
+                        st.has_bad = true
+                        st.first_bad = t
+                    }
+                    st.bad += 1u64
+                    i += 1u64
+                    continue
+                }
+                let pos = base + i
+                mix_l[pos] = (mix_l[pos].to_f64() + lv * gain).to_f32()
+                mix_r[pos] = (mix_r[pos].to_f64() + rv * gain).to_f32()
+                let raw = (lv + rv) * 0.5
+                let m = raw * gain
+                st.sum_sq += m * m
+                let a = std.f64.abs(m)
+                if a > st.peak { st.peak = a }
+                st.sec_sum_sq[si] += raw * raw
+                st.sec_count[si] += 1u32
+                let ar = std.f64.abs(raw)
+                if ar > st.sec_peak[si].to_f64() {
+                    st.sec_peak[si] = ar.to_f32()
+                }
+                i += 1u64
+            }
+            stems[ei] = st
+            ei += 1u64
+        }
+
+        let t_end = ((b + 1u64).to_f64() * 128.0) / 48000.0
+        while next_frame < NFRAMES && next_frame.to_f64() / 30.0 <= t_end + 1e-9 {
+            Firmware.db_engine_stage_frame_bytes(e_lead, mut stage_buf)
+            try { child.write_all(stage_buf)? } catch { e => { child.abort(); fail e } }
+            next_frame += 1u64
+        }
+        b += 1u64
+    }
+    while next_frame < NFRAMES {
+        Firmware.db_engine_stage_frame_bytes(e_lead, mut stage_buf)
+        try { child.write_all(stage_buf)? } catch { e => { child.abort(); fail e } }
+        next_frame += 1u64
+    }
+    child.close_stdin()
+    let exit = child.wait()?
+    if !exit_ok(exit) {
+        std.sys.Stdio.eprintln("song: ffmpeg stage failed: ${exit_text(exit)}")
+        return 1u8
+    }
+
+    // Transparent 5 ms lookahead peak limiter, then normalize to -1 dB
+    limiter(mut mix_l, mut mix_r, 0.80)
+
+    let peak: f64 = 0.0
+    let sum_sq: f64 = 0.0
+    for i in 0..TOTAL_FRAMES {
+        let l = mix_l[i].to_f64()
+        let r = mix_r[i].to_f64()
+        let a = std.f64.abs(l)
+        let bb = std.f64.abs(r)
+        if a > peak { peak = a }
+        if bb > peak { peak = bb }
+        sum_sq += l * l + r * r
+    }
+    let norm = if peak > 0.0 { 0.89 / peak } else { 1.0 }
+    let rms = std.f64.sqrt(sum_sq / (2.0 * TOTAL_FRAMES.to_f64())) * norm
+
+    write_wav_stereo(wav_path, mix_l, mix_r, norm)?
+
+    let meta = build_song_json(stems, peak, norm, rms)
+    std.sys.write_text(json_path, meta)?
+    let out = meta.clone()
+    out.push("\n")
+    std.sys.Stdio.write_out(std.bytes.of_str(out))?
+    0u8
+}

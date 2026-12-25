@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: MIT
+// RESONANT BODY demo tooling entry point.
+// Subcommands: song, ambient, video-song, video-ambient, bg-song, bg-ambient, all.
+// Options: --out DIR (outputs, default "out"), --demo DIR (builder inputs, default --out).
+namespace demo
+
+fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: demo <song|ambient|video-song|video-ambient|bg-song|bg-ambient|all> [--out DIR] [--demo DIR]")
+    2u8
+}
+
+fn do_bg_song(out_dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.make_dir_all(out_dir)?
+        let path = std.path.join(out_dir, "resonant_body_bg.png")
+        make_song_bg(path)?
+        std.sys.Stdio.eprintln("wrote $path")
+        0u8
+    } catch {
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bg-song: I/O error $kind at $path"); 1u8 },
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+            std.sys.Stdio.eprintln("bg-song: image error")
+            1u8
+        },
+    }
+}
+
+fn do_bg_ambient(out_dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.make_dir_all(out_dir)?
+        let path = std.path.join(out_dir, "resonant_body_ambient_bg.png")
+        make_ambient_bg(path)?
+        std.sys.Stdio.eprintln("wrote $path")
+        0u8
+    } catch {
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bg-ambient: I/O error $kind at $path"); 1u8 },
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+            std.sys.Stdio.eprintln("bg-ambient: image error")
+            1u8
+        },
+    }
+}
+
+fn do_song(out_dir: str) -> u8 needs { Firmware, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        render_song(out_dir)?
+    } catch {
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("song: I/O error $kind at $path"); 1u8 },
+        audio.Error { .. } => { std.sys.Stdio.eprintln("song: audio error"); 1u8 },
+    }
+}
+
+fn do_ambient(out_dir: str) -> u8 needs { Firmware, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        render_ambient(out_dir)?
+    } catch {
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("ambient: I/O error $kind at $path"); 1u8 },
+        audio.Error { .. } => { std.sys.Stdio.eprintln("ambient: audio error"); 1u8 },
+    }
+}
+
+fn do_video_song(out_dir: str, demo_dir: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        build_song_video(out_dir, demo_dir)?
+    } catch {
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("video-song: I/O error $kind at $path"); 1u8 },
+    }
+}
+
+fn do_video_ambient(out_dir: str, demo_dir: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        build_ambient_video(out_dir, demo_dir)?
+    } catch {
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("video-ambient: I/O error $kind at $path"); 1u8 },
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+            std.sys.Stdio.eprintln("video-ambient: image error")
+            1u8
+        },
+    }
+}
+
+fn run_cli() -> u8 needs { Firmware, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        return usage()
+    }
+    let cmd = args[0]
+    let out_dir = "out"
+    let demo_dir = "out"
+    let demo_set = false
+    let i: u64 = 1u64
+    while i < args.len() {
+        if args[i] == "--out" && i + 1u64 < args.len() {
+            out_dir = args[i + 1u64]
+            i += 2u64
+        } else if args[i] == "--demo" && i + 1u64 < args.len() {
+            demo_dir = args[i + 1u64]
+            demo_set = true
+            i += 2u64
+        } else {
+            std.sys.Stdio.eprintln("unknown or incomplete option: ${args[i]}")
+            return 2u8
+        }
+    }
+    let in_dir = if demo_set { demo_dir } else { out_dir }
+
+    if cmd == "song" {
+        do_song(out_dir)
+    } else if cmd == "ambient" {
+        do_ambient(out_dir)
+    } else if cmd == "bg-song" {
+        do_bg_song(out_dir)
+    } else if cmd == "bg-ambient" {
+        do_bg_ambient(out_dir)
+    } else if cmd == "video-song" {
+        do_video_song(out_dir, in_dir)
+    } else if cmd == "video-ambient" {
+        do_video_ambient(out_dir, in_dir)
+    } else if cmd == "all" {
+        let r1 = do_bg_song(out_dir)
+        if r1 != 0u8 { return r1 }
+        let r2 = do_bg_ambient(out_dir)
+        if r2 != 0u8 { return r2 }
+        let r3 = do_song(out_dir)
+        if r3 != 0u8 { return r3 }
+        let r4 = do_ambient(out_dir)
+        if r4 != 0u8 { return r4 }
+        let r5 = do_video_song(out_dir, out_dir)
+        if r5 != 0u8 { return r5 }
+        do_video_ambient(out_dir, out_dir)
+    } else {
+        std.sys.Stdio.eprintln("unknown command: $cmd")
+        usage()
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    provide { Firmware } {
+        run_cli()
+    }
+}

@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: MIT
+// Shared helpers for the RESONANT BODY demo renderers: firmware bridge, event scheduling,
+// curve evaluation, lookahead limiter, WAV/JSON output, ffmpeg streaming.
+namespace demo
+
+extern service Firmware {
+    fn db_engine_create() -> i32 = "db_engine_create";
+    fn db_engine_param_set(e: i32, i: i32, v: f32) = "db_engine_param_set";
+    fn db_engine_event(e: i32, t: i32, id: i32, down: i32, value: f32, midi: i32) = "db_engine_event";
+    fn db_engine_audio(e: i32, frames: i32, has_input: i32, mut out_l: [f32], mut out_r: [f32]) = "db_engine_audio";
+    fn db_engine_stage_frame_bytes(e: i32, mut dst: [u8]) = "db_engine_stage_frame_bytes";
+}
+
+// Resonant Body parameter ids (permanent ids from resonant-body/main.c)
+pub const P_ENV_SHAPE: i32 = 0
+pub const P_BOW_LEVEL: i32 = 1
+pub const P_BLOW_LEVEL: i32 = 2
+pub const P_STRIKE_LEVEL: i32 = 3
+pub const P_COARSE: i32 = 4
+pub const P_FINE: i32 = 5
+pub const P_FM: i32 = 6
+pub const P_BLOW_META: i32 = 7
+pub const P_STRIKE_META: i32 = 8
+pub const P_BOW_TIMBRE: i32 = 9
+pub const P_BLOW_TIMBRE: i32 = 10
+pub const P_STRIKE_TIMBRE: i32 = 11
+pub const P_GEOMETRY: i32 = 12
+pub const P_BRIGHTNESS: i32 = 13
+pub const P_DAMPING: i32 = 14
+pub const P_POSITION: i32 = 15
+pub const P_SPACE: i32 = 16
+pub const P_MODEL: i32 = 17
+pub const P_MOD_RATE: i32 = 18
+pub const P_MOD_OFFSET: i32 = 19
+pub const P_REVERB_DIFFUSION: i32 = 20
+pub const P_REVERB_LP: i32 = 21
+pub const P_VOLUME: i32 = 22
+
+pub const SR: f64 = 48000.0
+pub const SR_U32: u32 = 48000u32
+pub const BLOCK: i32 = 128
+pub const BLOCK_U64: u64 = 128u64
+pub const FPS: f64 = 30.0
+pub const FPS_U32: u32 = 30u32
+pub const STAGE_W: u64 = 960u64
+pub const STAGE_H: u64 = 540u64
+pub const STAGE_BYTES: u64 = 1036800u64
+pub const PI: f64 = 3.141592653589793
+
+@derive(Copy)
+pub struct FwEvent {
+    t: f64,
+    kind: i32, // 0 = note, 1 = param
+    a: i32,
+    b: i32,
+    v: f32,
+}
+
+@derive(Copy)
+pub struct StageClick {
+    t: f64,
+    x: i32,
+    y: i32,
+}
+
+@derive(Copy)
+pub struct CurvePt {
+    t: f64,
+    v: f64,
+}
+
+pub fn add_note(mut list: Vec<FwEvent>, t: f64, note: i32, on: i32, vel: f64) {
+    list.push(FwEvent { t: t, kind: 0, a: note, b: on, v: vel.to_f32() })
+}
+
+pub fn add_param(mut list: Vec<FwEvent>, t: f64, param: i32, value: f64) {
+    list.push(FwEvent { t: t, kind: 1, a: param, b: 0, v: value.to_f32() })
+}
+
+pub fn add_click(mut list: Vec<StageClick>, t: f64, x: i32, y: i32) {
+    list.push(StageClick { t: t, x: x, y: y })
+}
+
+pub fn sort_events(mut list: Vec<FwEvent>) {
+    let n = list.len()
+    let i: u64 = 1u64
+    while i < n {
+        let key = list[i]
+        let j: u64 = i
+        while j > 0u64 && list[j - 1u64].t > key.t {
+            list[j] = list[j - 1u64]
+            j -= 1u64
+        }
+        list[j] = key
+        i += 1u64
+    }
+}
+
+pub fn sort_clicks(mut list: Vec<StageClick>) {
+    let n = list.len()
+    let i: u64 = 1u64
+    while i < n {
+        let key = list[i]
+        let j: u64 = i
+        while j > 0u64 && list[j - 1u64].t > key.t {
+            list[j] = list[j - 1u64]
+            j -= 1u64
+        }
+        list[j] = key
+        i += 1u64
+    }
+}
+
+pub fn run_events(eng: i32, list: [FwEvent], idx: u64, t: f64) -> u64 needs { Firmware } {
+    let n = list.len()
+    let i = idx
+    while i < n && list[i].t <= t {
+        let ev = list[i]
+        if ev.kind == 0 {
+            Firmware.db_engine_event(eng, 9, ev.a, ev.b, ev.v, 0)
+        } else {
+            Firmware.db_engine_param_set(eng, ev.a, ev.v)
+        }
+        i += 1u64
+    }
+    i
+}
+
+pub fn run_clicks(eng: i32, list: [StageClick], idx: u64, t: f64) -> u64 needs { Firmware } {
+    let n = list.len()
+    let i = idx
+    while i < n && list[i].t <= t {
+        let c = list[i]
+        let val = (c.y * 4096 + c.x).to_f32()
+        Firmware.db_engine_event(eng, 19, 0, 1, val, 0)
+        Firmware.db_engine_event(eng, 19, 2, 0, val, 0)
+        i += 1u64
+    }
+    i
+}
+
+pub fn eval_curve(pts: [CurvePt], t: f64) -> f64 {
+    if t <= pts[0].t { return pts[0].v }
+    let last = pts[pts.len() - 1u64]
+    if t >= last.t { return last.v }
+    let i: u64 = 0u64
+    while i + 1u64 < pts.len() {
+        let a = pts[i]
+        let b = pts[i + 1u64]
+        if t >= a.t && t <= b.t {
+            let u = if b.t == a.t { 1.0 } else { (t - a.t) / (b.t - a.t) }
+            return a.v + (b.v - a.v) * u
+        }
+        i += 1u64
+    }
+    last.v
+}
+
+pub fn curve_step(
+    eng: i32,
+    param: i32,
+    pts: [CurvePt],
+    t: f64,
+    prev: f64,
+    force: bool,
+    eps: f64,
+) -> (f64, bool) needs { Firmware } {
+    let target = eval_curve(pts, t)
+    let changed = force || std.f64.abs(target - prev) > eps
+    if changed {
+        Firmware.db_engine_param_set(eng, param, target.to_f32())
+    }
+    (target, changed)
+}
+
+// Clamp helper
+pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+// JS Math.round(x) for finite x: floor(x + 0.5)
+pub fn js_round_f64(x: f64) -> f64 {
+    std.f64.floor(x + 0.5)
+}
+
+pub fn js_round_i32(x: f64) -> i32 {
+    std.f64.floor(x + 0.5).to_i32()
+}
+
+// Sliding-maximum 5 ms lookahead peak limiter (0.5 ms attack / 150 ms release).
+pub fn limiter(mut mix_l: [f32], mut mix_r: [f32], threshold: f64) {
+    let total = mix_l.len()
+    let look: i64 = 240
+    let p: Vec<f32> = Vec.filled<f32>(total, 0.0f32)
+    let env: Vec<f32> = Vec.filled<f32>(total, 0.0f32)
+    let dq: Vec<i32> = Vec.filled<i32>(total, 0i32)
+    for i in 0..total {
+        let al = std.f32.abs(mix_l[i])
+        let ar = std.f32.abs(mix_r[i])
+        p[i] = if al > ar { al } else { ar }
+    }
+    let head: u64 = 0u64
+    let tail: u64 = 0u64
+    let ii: i64 = total.to_i64() - 1i64
+    while ii >= 0i64 {
+        let iu = ii.to_u64()
+        while head < tail && dq[head].to_i64() > ii + look {
+            head += 1u64
+        }
+        while head < tail && p[dq[tail - 1u64].to_u64()] <= p[iu] {
+            tail -= 1u64
+        }
+        dq[tail] = ii.to_i32()
+        tail += 1u64
+        env[iu] = p[dq[head].to_u64()]
+        ii -= 1i64
+    }
+    let att = std.f64.exp(-1.0 / (SR * 0.0005))
+    let rel = std.f64.exp(-1.0 / (SR * 0.150))
+    let g: f64 = 1.0
+    for i in 0..total {
+        let e = env[i].to_f64()
+        let target = if e > threshold { threshold / e } else { 1.0 }
+        if target < g {
+            g = target + (g - target) * att
+        } else {
+            g = target + (g - target) * rel
+        }
+        mix_l[i] = (mix_l[i].to_f64() * g).to_f32()
+        mix_r[i] = (mix_r[i].to_f64() * g).to_f32()
+    }
+}
+
+pub fn write_wav_stereo(
+    path: str,
+    mix_l: [f32],
+    mix_r: [f32],
+    norm: f64,
+) needs { std.sys.Fs } fails { std.sys.IoError, audio.Error } {
+    let n = mix_l.len()
+    let samples: Vec<i16> = Vec.filled<i16>(n * 2u64, 0i16)
+    for i in 0..n {
+        let l = clamp_f64(mix_l[i].to_f64() * norm, -1.0, 1.0)
+        let r = clamp_f64(mix_r[i].to_f64() * norm, -1.0, 1.0)
+        samples[2u64 * i] = js_round_i32(l * 32767.0).to_i16()
+        samples[2u64 * i + 1u64] = js_round_i32(r * 32767.0).to_i16()
+    }
+    let wav = audio.encode_wav_pcm16(samples, SR_U32, 2u16)?
+    std.sys.Fs.write(path, wav)?
+}
+
+// JSON number: +x.toFixed(4) as JSON.stringify prints it.
+pub fn json_r4(mut s: str, x: f64) {
+    let fixed = std.text.fmt_f64_fixed(x, 4u64)
+    let v = std.num.parse_f64(fixed) ?? 0.0
+    if v == 0.0 {
+        s.push("0")
+    } else {
+        std.text.push_f64_shortest_compact(mut s, v)
+    }
+}
+
+// JSON number: shortest round-trip representation, -0 as 0.
+pub fn json_num(mut s: str, x: f64) {
+    if x == 0.0 {
+        s.push("0")
+    } else {
+        std.text.push_f64_shortest_compact(mut s, x)
+    }
+}
+
+// JSON string for known-safe literals (titles and names have no quotes, backslashes or controls).
+pub fn json_str(mut s: str, text: str) {
+    s.push("\"")
+    s.push(text)
+    s.push("\"")
+}
+
+pub fn stage_ffmpeg_cmd(out_path: str) -> std.sys.Command {
+    let cmd = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-hide_banner")
+    std.sys.arg(mut cmd, "-loglevel")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "rawvideo")
+    std.sys.arg(mut cmd, "-pix_fmt")
+    std.sys.arg(mut cmd, "rgb565le")
+    std.sys.arg(mut cmd, "-s")
+    std.sys.arg(mut cmd, "960x540")
+    std.sys.arg(mut cmd, "-r")
+    std.sys.arg(mut cmd, "30")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, "-")
+    std.sys.arg(mut cmd, "-c:v")
+    std.sys.arg(mut cmd, "libx264")
+    std.sys.arg(mut cmd, "-preset")
+    std.sys.arg(mut cmd, "veryfast")
+    std.sys.arg(mut cmd, "-crf")
+    std.sys.arg(mut cmd, "18")
+    std.sys.arg(mut cmd, "-pix_fmt")
+    std.sys.arg(mut cmd, "yuv420p")
+    std.sys.arg(mut cmd, "-movflags")
+    std.sys.arg(mut cmd, "+faststart")
+    std.sys.arg(mut cmd, out_path)
+    cmd
+}
+
+pub fn spawn_opts(stdin_pipe: bool) -> std.sys.SpawnOptions {
+    std.sys.SpawnOptions {
+        stdin: if stdin_pipe { std.sys.StdinMode.Pipe } else { std.sys.StdinMode.Null },
+        stdout: std.sys.Stream.Inherit,
+        stderr: std.sys.Stream.Inherit,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+}
+
+pub fn exit_ok(exit: std.sys.Exit) -> bool {
+    match exit {
+        .Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+pub fn exit_text(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code { code } => "exit code $code",
+        .Signal { number } => "signal $number",
+        .Unknown => "unknown status",
+    }
+}

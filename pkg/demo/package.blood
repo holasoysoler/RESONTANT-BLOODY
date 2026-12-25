@@ -1,0 +1,22 @@
+Package {
+    name: "demo"
+    version: "0.1.0"
+    entry: "demo.main"
+    deps: [
+        Dep { name: "elements" }
+        Dep { name: "firmware", allow_ffi: true }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+        Dep { name: "image", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "db_wasm_init", "db_wasm_event", "db_wasm_param_set", "db_wasm_audio", "db_stage_frame",
+            "db_engine_create", "db_engine_param_set", "db_engine_event", "db_engine_audio",
+            "db_engine_stage_frame_bytes"
+        ]
+        common: Link {
+            c_sources: ["native_host.c", "demo_bridge.c"]
+            c_flags: ["-O2", "-Dvibe_on_init=fw_cb_init", "-Dvibe_on_event=fw_cb_event", "-Dvibe_on_audio=fw_cb_audio", "-Dvibe_on_draw=fw_cb_draw", "-Dvibe_on_stage=fw_cb_stage"]
+        }
+    }
+}

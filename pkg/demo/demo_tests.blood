@@ -1,0 +1,60 @@
+namespace demo
+
+test "mulberry32 matches the JS generator" {
+    let st: u32 = 20261224u32 ^ 0x11u32
+    let a = rng_next(mut st)
+    let b = rng_next(mut st)
+    let c = rng_next(mut st)
+    assert std.f64.abs(a - 0.9520390941761434) < 1e-12
+    assert std.f64.abs(b - 0.6916496595367789) < 1e-12
+    assert std.f64.abs(c - 0.963239669566974) < 1e-12
+}
+
+test "eval_curve interpolates and clamps" {
+    let pts: [CurvePt; 3] = [
+        CurvePt { t: 0.0, v: 0.2 },
+        CurvePt { t: 10.0, v: 0.6 },
+        CurvePt { t: 20.0, v: 0.8 },
+    ]
+    assert std.f64.abs(eval_curve(pts, 0.0) - 0.2) < 1e-12
+    assert std.f64.abs(eval_curve(pts, 5.0) - 0.4) < 1e-12
+    assert std.f64.abs(eval_curve(pts, 15.0) - 0.7) < 1e-12
+    assert std.f64.abs(eval_curve(pts, 25.0) - 0.8) < 1e-12
+}
+
+test "limiter leaves quiet signal untouched" {
+    let l: [f32; 64] = [0.5; 64]
+    let r: [f32; 64] = [-0.25; 64]
+    limiter(mut l, mut r, 0.80)
+    assert l[0] == 0.5
+    assert l[63] == 0.5
+    assert r[0] == -0.25
+    assert r[63] == -0.25
+}
+
+test "limiter tames a loud constant signal" {
+    let l: [f32; 2000] = [1.0; 2000]
+    let r: [f32; 2000] = [0.0; 2000]
+    limiter(mut l, mut r, 0.80)
+    assert l[0] < 1.0
+    assert l[1999] <= 0.8001
+    assert l[1999] >= 0.7999
+}
+
+test "json_r4 formats like JS JSON.stringify(+toFixed(4))" {
+    let a = ""
+    json_r4(mut a, 0.42694)
+    assert a == "0.4269"
+    let b = ""
+    json_r4(mut b, 1.0)
+    assert b == "1"
+    let c = ""
+    json_r4(mut c, 0.0687)
+    assert c == "0.0687"
+    let d = ""
+    json_r4(mut d, -0.00001)
+    assert d == "0"
+    let e = ""
+    json_r4(mut e, 0.8)
+    assert e == "0.8"
+}

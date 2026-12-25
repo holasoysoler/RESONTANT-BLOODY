@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: MIT
+// Generates the 1280x720 RGB backgrounds (shapes only; text is drawn by ffmpeg drawtext in the
+// video builders) and the VHS scanline/tracking overlay PNGs.
+namespace demo
+
+const BG_W: u32 = 1280u32
+const BG_H: u32 = 720u32
+const BG_TOP_R: i32 = 12
+const BG_TOP_G: i32 = 16
+const BG_TOP_B: i32 = 15
+const BG_BOT_R: i32 = 7
+const BG_BOT_G: i32 = 10
+const BG_BOT_B: i32 = 9
+
+const COL_BG_TOP: u32 = 0x0C100F
+const COL_BG_BOT: u32 = 0x070A09
+const COL_TEAL: u32 = 0x35C9B0
+const COL_AMBER: u32 = 0xFF9A3C
+const COL_SKY: u32 = 0x69A9E8
+const COL_PINK: u32 = 0xE85D8A
+const COL_MUTED: u32 = 0x8B9A90
+const COL_BADGE_FILL: u32 = 0x122620
+const COL_STAGE_FILL: u32 = 0x080C0B
+const COL_STAGE_OUTLINE: u32 = 0x264238
+const COL_TIMELINE_FILL: u32 = 0x0A0F0D
+const COL_TIMELINE_OUTLINE: u32 = 0x30443B
+
+fn put_rgb(mut px: Vec<u8>, w: u32, x: i32, y: i32, r: u8, g: u8, b: u8) {
+    if x < 0 || y < 0 || x >= w.to_i32() || y >= BG_H.to_i32() { return }
+    let idx = ((y.to_u32() * w + x.to_u32()).to_u64()) * 4u64
+    px[idx] = r
+    px[idx + 1u64] = g
+    px[idx + 2u64] = b
+    px[idx + 3u64] = 255u8
+}
+
+fn put_col(mut px: Vec<u8>, w: u32, x: i32, y: i32, col: u32) {
+    put_rgb(mut px, w, x, y, ((col >> 16) & 255u32).to_u8(), ((col >> 8) & 255u32).to_u8(), (col & 255u32).to_u8())
+}
+
+fn rounded_span(x: i32, y: i32, x0: i32, y0: i32, x1: i32, y1: i32, r: i32) -> bool {
+    if x < x0 || x > x1 || y < y0 || y > y1 { return false }
+    if r <= 0 { return true }
+    let cx0 = x0 + r
+    let cx1 = x1 - r
+    let cy0 = y0 + r
+    let cy1 = y1 - r
+    let dx = if x < cx0 { cx0 - x } else if x > cx1 { x - cx1 } else { 0 }
+    let dy = if y < cy0 { cy0 - y } else if y > cy1 { y - cy1 } else { 0 }
+    dx * dx + dy * dy <= r * r
+}
+
+fn rounded_fill(mut px: Vec<u8>, w: u32, x0: i32, y0: i32, x1: i32, y1: i32, r: i32, col: u32) {
+    let yy = y0
+    while yy <= y1 {
+        let xx = x0
+        while xx <= x1 {
+            if rounded_span(xx, yy, x0, y0, x1, y1, r) {
+                put_col(mut px, w, xx, yy, col)
+            }
+            xx += 1
+        }
+        yy += 1
+    }
+}
+
+fn rounded_rect(mut px: Vec<u8>, w: u32, x0: i32, y0: i32, x1: i32, y1: i32, r: i32, fill: u32, outline: u32, width: i32) {
+    rounded_fill(mut px, w, x0, y0, x1, y1, r, outline)
+    let ir = if r > width { r - width } else { 0 }
+    rounded_fill(mut px, w, x0 + width, y0 + width, x1 - width, y1 - width, ir, fill)
+}
+
+fn draw_bg_base(mut px: Vec<u8>) {
+    // vertical gradient
+    let y: u32 = 0u32
+    while y < BG_H {
+        let t = y.to_f64() / (BG_H - 1u32).to_f64()
+        let r = ((BG_TOP_R.to_f64() + (BG_BOT_R - BG_TOP_R).to_f64() * t).to_i32()).to_u8()
+        let g = ((BG_TOP_G.to_f64() + (BG_BOT_G - BG_TOP_G).to_f64() * t).to_i32()).to_u8()
+        let b = ((BG_TOP_B.to_f64() + (BG_BOT_B - BG_TOP_B).to_f64() * t).to_i32()).to_u8()
+        let x: u32 = 0u32
+        while x < BG_W {
+            let idx = (y.to_u64() * BG_W.to_u64() + x.to_u64()) * 4u64
+            px[idx] = r
+            px[idx + 1u64] = g
+            px[idx + 2u64] = b
+            px[idx + 3u64] = 255u8
+            x += 1u32
+        }
+        y += 1u32
+    }
+    // subtle horizontal scan texture (constant BG_TOP - 2 every 3rd row)
+    let yy: i32 = 0
+    while yy < BG_H.to_i32() {
+        if yy % 3 == 0 {
+            let r = if BG_TOP_R - 2 > 0 { (BG_TOP_R - 2).to_u8() } else { 0u8 }
+            let g = if BG_TOP_G - 2 > 0 { (BG_TOP_G - 2).to_u8() } else { 0u8 }
+            let b = if BG_TOP_B - 2 > 0 { (BG_TOP_B - 2).to_u8() } else { 0u8 }
+            let x: i32 = 0
+            while x < BG_W.to_i32() {
+                put_rgb(mut px, BG_W, x, yy, r, g, b)
+                x += 1
+            }
+        }
+        yy += 1
+    }
+}
+
+fn draw_common_shapes(mut px: Vec<u8>) {
+    // header badge
+    rounded_rect(mut px, BG_W, 1022, 18, 1244, 62, 12, COL_BADGE_FILL, COL_TEAL, 2)
+    // stage frame
+    rounded_rect(mut px, BG_W, 157, 79, 1123, 625, 14, COL_STAGE_FILL, COL_STAGE_OUTLINE, 2)
+}
+
+fn draw_timeline_box(mut px: Vec<u8>, xa: f64, xb: f64) {
+    let bx0 = js_round_i32(xa + 1.0)
+    let bx1 = js_round_i32(xb - 2.0)
+    rounded_rect(mut px, BG_W, bx0, 668, bx1, 706, 8, COL_TIMELINE_FILL, COL_TIMELINE_OUTLINE, 2)
+}
+
+fn draw_tick(mut px: Vec<u8>, xf: f64) {
+    let x = xf.to_i32()
+    let yy: i32 = 670
+    while yy <= 675 {
+        put_col(mut px, BG_W, x, yy, 0x2A3E35)
+        yy += 1
+    }
+}
+
+fn write_png(path: str, w: u32, h: u32, move px: Vec<u8>) -> () needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let img = image.Image { w: w, h: h, pixels: px }
+    let bytes = image.png_encode(img)?
+    std.sys.Fs.write(path, bytes)?
+}
+
+pub fn make_song_bg(path: str) -> () needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let px: Vec<u8> = Vec.filled<u8>(BG_W.to_u64() * BG_H.to_u64() * 4u64, 0u8)
+    draw_bg_base(mut px)
+    draw_common_shapes(mut px)
+    let x0: f64 = 36.0
+    let x1: f64 = 1244.0
+    let dur: f64 = 56.0
+    let bar: f64 = 4.0 * 60.0 / 110.0
+    // timeline boxes: INTRO, VERSE, CHORUS, OUTRO, TAIL
+    let bounds: [f64; 6] = [0.0, 4.0 * bar, 12.0 * bar, 20.0 * bar, 24.0 * bar, dur]
+    let k: u64 = 0u64
+    while k < 5u64 {
+        let a = bounds[k]
+        let b = bounds[k + 1u64]
+        let xa = x0 + (a / dur) * (x1 - x0)
+        let xb = x0 + (b / dur) * (x1 - x0)
+        draw_timeline_box(mut px, xa, xb)
+        k += 1u64
+    }
+    // bar tick marks 0..24
+    let bi: i32 = 0
+    while bi <= 24 {
+        let x = x0 + ((bi.to_f64() * bar) / dur) * (x1 - x0)
+        draw_tick(mut px, x)
+        bi += 1
+    }
+    write_png(path, BG_W, BG_H, move px)?
+}
+
+pub fn make_ambient_bg(path: str) -> () needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let px: Vec<u8> = Vec.filled<u8>(BG_W.to_u64() * BG_H.to_u64() * 4u64, 0u8)
+    draw_bg_base(mut px)
+    draw_common_shapes(mut px)
+    let x0: f64 = 36.0
+    let x1: f64 = 1244.0
+    let dur: f64 = 60.0
+    let a0: f64 = 0.0
+    let a1: f64 = 15.0
+    let a2: f64 = 30.0
+    let a3: f64 = 45.0
+    let a4: f64 = 60.0
+    let bounds: [f64; 5] = [a0, a1, a2, a3, a4]
+    let k: u64 = 0u64
+    while k < 4u64 {
+        let a = bounds[k]
+        let b = bounds[k + 1u64]
+        let xa = x0 + (a / dur) * (x1 - x0)
+        let xb = x0 + (b / dur) * (x1 - x0)
+        draw_timeline_box(mut px, xa, xb)
+        k += 1u64
+    }
+    // tick marks every 5 s
+    let sec: i32 = 0
+    while sec <= 60 {
+        let sv = std.num.min<i32>(sec, 60).to_f64()
+        let x = x0 + (sv / dur) * (x1 - x0)
+        draw_tick(mut px, x)
+        sec += 5
+    }
+    write_png(path, BG_W, BG_H, move px)?
+}
+
+// ---- Python random.Random(17) compatible MT19937 (for the tracking-noise band) ----
+const MT_N: u32 = 624u32
+const MT_M: u32 = 397u32
+
+struct PyRng {
+    mt: [u32; 624],
+    idx: u32,
+}
+
+@overflow(wrap)
+fn py_seed(seed_val: u32) -> PyRng {
+    let mt: [u32; 624] = [0u32; 624]
+    mt[0] = 19650218u32
+    let i: u32 = 1u32
+    while i < MT_N {
+        let prev = mt[(i - 1u32).to_u64()]
+        mt[i.to_u64()] = 1812433253u32 * (prev ^ (prev >> 30u32)) + i
+        i += 1u32
+    }
+    let key: u32 = seed_val
+    let gi: u32 = 1u32
+    let j: u32 = 0u32
+    let k: i32 = 624
+    while k > 0 {
+        let prev = mt[(gi - 1u32).to_u64()]
+        mt[gi.to_u64()] = (mt[gi.to_u64()] ^ ((prev ^ (prev >> 30u32)) * 1664525u32)) + key + j
+        gi += 1u32
+        if gi >= MT_N {
+            mt[0] = mt[623]
+            gi = 1u32
+        }
+        j += 1u32
+        if j >= 1u32 { j = 0u32 }
+        k -= 1
+    }
+    k = 623
+    while k > 0 {
+        let prev = mt[(gi - 1u32).to_u64()]
+        mt[gi.to_u64()] = (mt[gi.to_u64()] ^ ((prev ^ (prev >> 30u32)) * 1566083941u32)) - gi
+        gi += 1u32
+        if gi >= MT_N {
+            mt[0] = mt[623]
+            gi = 1u32
+        }
+        k -= 1
+    }
+    mt[0] = 0x80000000u32
+    PyRng { mt: mt, idx: MT_N }
+}
+
+@overflow(wrap)
+fn py_next(mut r: PyRng) -> u32 {
+    if r.idx >= MT_N {
+        let kk: u32 = 0u32
+        while kk < MT_N {
+            let y = (r.mt[kk.to_u64()] & 0x80000000u32) | (r.mt[((kk + 1u32) % MT_N).to_u64()] & 0x7fffffffu32)
+            let v = r.mt[((kk + MT_M) % MT_N).to_u64()] ^ (y >> 1u32)
+            if (y & 1u32) != 0u32 { v = v ^ 0x9908b0dfu32 }
+            r.mt[kk.to_u64()] = v
+            kk += 1u32
+        }
+        r.idx = 0u32
+    }
+    let y = r.mt[r.idx.to_u64()]
+    r.idx += 1u32
+    y = y ^ (y >> 11u32)
+    y = y ^ ((y << 7u32) & 0x9d2c5680u32)
+    y = y ^ ((y << 15u32) & 0xefc60000u32)
+    y = y ^ (y >> 18u32)
+    y
+}
+
+fn py_bit_length(n: u32) -> u32 {
+    let v = n
+    let k: u32 = 0u32
+    while v > 0u32 {
+        v = v >> 1u32
+        k += 1u32
+    }
+    k
+}
+
+fn py_getrandbits(mut r: PyRng, k: u32) -> u32 {
+    if k == 0u32 { return 0u32 }
+    py_next(mut r) >> (32u32 - k)
+}
+
+fn py_randbelow(mut r: PyRng, n: u32) -> u32 {
+    let k = py_bit_length(n)
+    let v = py_getrandbits(mut r, k)
+    while v >= n {
+        v = py_getrandbits(mut r, k)
+    }
+    v
+}
+
+fn py_randint(mut r: PyRng, lo: u32, hi: u32) -> u32 {
+    lo + py_randbelow(mut r, hi - lo + 1u32)
+}
+
+fn py_random(mut r: PyRng) -> f64 {
+    let a = py_next(mut r) >> 5u32
+    let b = py_next(mut r) >> 6u32
+    (a.to_f64() * 67108864.0 + b.to_f64()) / 9007199254740992.0
+}
+
+fn put_rgba(mut px: Vec<u8>, w: u32, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
+    if x < 0 || y < 0 || x >= w.to_i32() || y >= BG_H.to_i32() { return }
+    let idx = ((y.to_u32() * w + x.to_u32()).to_u64()) * 4u64
+    px[idx] = r
+    px[idx + 1u64] = g
+    px[idx + 2u64] = b
+    px[idx + 3u64] = a
+}
+
+pub fn make_scanlines_png(path: str) -> () needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let px: Vec<u8> = Vec.filled<u8>(BG_W.to_u64() * BG_H.to_u64() * 4u64, 0u8)
+    let y: i32 = 0
+    while y < BG_H.to_i32() {
+        if y % 2 == 0 {
+            let x: i32 = 0
+            while x < BG_W.to_i32() {
+                put_rgba(mut px, BG_W, x, y, 0, 0, 0, 30u8)
+                x += 1
+            }
+        }
+        y += 1
+    }
+    let x: i32 = 0
+    while x < BG_W.to_i32() {
+        if x % 4 == 0 {
+            let yy: i32 = 0
+            while yy < BG_H.to_i32() {
+                put_rgba(mut px, BG_W, x, yy, 0, 0, 0, 6u8)
+                yy += 1
+            }
+        }
+        x += 1
+    }
+    write_png(path, BG_W, BG_H, move px)?
+}
+
+pub fn make_tracking_png(path: str) -> () needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let px: Vec<u8> = Vec.filled<u8>(BG_W.to_u64() * 12u64 * 4u64, 0u8)
+    let rng = py_seed(17u32)
+    let y: i32 = 0
+    while y < 12 {
+        let s: i32 = 0
+        while s < 24 {
+            let x = py_randint(mut rng, 0u32, 1279u32).to_i32()
+            let w = py_randint(mut rng, 2u32, 30u32).to_i32()
+            let a = py_randint(mut rng, 10u32, 55u32).to_u8()
+            let col: u8 = if py_random(mut rng) < 0.65 { 255u8 } else { 0u8 }
+            let x2 = std.num.min<i32>(1279, x + w)
+            let xx = x
+            while xx <= x2 {
+                put_rgba(mut px, BG_W, xx, y, col, col, col, a)
+                xx += 1
+            }
+            s += 1
+        }
+        y += 1
+    }
+    let img = image.Image { w: BG_W, h: 12u32, pixels: px }
+    let bytes = image.png_encode(img)?
+    std.sys.Fs.write(path, bytes)?
+}
