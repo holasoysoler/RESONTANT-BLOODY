@@ -1,0 +1,5 @@
+# build outputs generated outside this repo when using the SDK build script
+build/
+*.o
+*.tmp
+.DS_Store
