@@ -1,0 +1,107 @@
+namespace elements
+
+test "engine defaults match the Elements patch" {
+    let e = Engine.new()
+    e.init()
+    assert e.patch.exciter_envelope_shape == 1.0
+    assert e.patch.exciter_strike_level == 0.8
+    assert e.patch.resonator_geometry == 0.2
+    assert e.patch.resonator_damping == 0.25
+    assert e.patch.resonator_position == 0.3
+    assert e.patch.reverb_diffusion == 0.625
+    assert e.patch.space == 0.5
+    assert e.resonator_model() == RESONATOR_MODEL_MODAL
+}
+
+test "bypass passes inputs through" {
+    let e = Engine.new()
+    e.init()
+    e.set_bypass(1)
+    let ps = PerformanceState { gate: 0, note: 60.0, modulation: 0.0, strength: 0.8 }
+    let blow: [f32; 16] = [0.25; 16]
+    let strike: [f32; 16] = [0.5; 16]
+    let main_o: [f32; 16] = [0.0; 16]
+    let aux_o: [f32; 16] = [0.0; 16]
+    e.process(ps, blow, strike, mut main_o, mut aux_o, 16)
+    assert main_o[0] == 0.5
+    assert aux_o[15] == 0.25
+}
+
+test "panic zeroes the next block and clears itself" {
+    let e = Engine.new()
+    e.init()
+    e.panic()
+    let ps = PerformanceState { gate: 0, note: 60.0, modulation: 0.0, strength: 0.8 }
+    let zeros: [f32; 16] = [0.0; 16]
+    let main_o: [f32; 16] = [1.0; 16]
+    let aux_o: [f32; 16] = [1.0; 16]
+    e.process(ps, zeros, zeros, mut main_o, mut aux_o, 16)
+    assert main_o[0] == 0.0
+    assert aux_o[0] == 0.0
+    e.process(ps, zeros, zeros, mut main_o, mut aux_o, 16)
+    assert main_o[0] == 0.0
+}
+
+test "modal scenario matches the C reference" {
+    let out: [f32; 9600] = [0.0; 9600]
+    let levels = run_capture(0, mut out)
+    let sum: f32 = 0.0
+    let sumsq: f32 = 0.0
+    let peak: f32 = 0.0
+    for x in out {
+        sum += x
+        sumsq += x * x
+        let a = absf(x)
+        if a > peak { peak = a }
+    }
+    assert absf(sum - -50.4974343) < 0.001
+    assert absf(sumsq - 882.3659032) < 0.05
+    assert absf(peak - 0.9739170) < 0.001
+    assert absf(out[100] - -0.2561518) < 0.0001
+    assert absf(out[9000] - 0.0452615) < 0.0001
+    assert absf(levels.2 - 0.728879) < 0.001
+}
+
+test "string scenario matches the C reference" {
+    let out: [f32; 9600] = [0.0; 9600]
+    let levels = run_capture(1, mut out)
+    let sum: f32 = 0.0
+    let sumsq: f32 = 0.0
+    for x in out {
+        sum += x
+        sumsq += x * x
+    }
+    assert absf(sum - -51.3556083) < 0.05
+    assert absf(sumsq - 2958.5083432) < 2.0
+    assert absf(out[100] - 0.1020347) < 0.002
+    assert absf(out[2000] - -0.8177825) < 0.002
+    assert absf(levels.2 - 0.939790) < 0.001
+}
+
+test "strings scenario matches the C reference" {
+    let out: [f32; 9600] = [0.0; 9600]
+    let levels = run_capture(2, mut out)
+    let sum: f32 = 0.0
+    let sumsq: f32 = 0.0
+    for x in out {
+        sum += x
+        sumsq += x * x
+    }
+    assert absf(sum - -155.7130067) < 0.2
+    assert absf(sumsq - 1285.4924850) < 2.0
+    assert absf(out[100] - 0.0118001) < 0.002
+    assert absf(out[5000] - -0.3326276) < 0.002
+    assert absf(levels.2 - 0.680480) < 0.001
+}
+
+test "seed is deterministic" {
+    let a = Engine.new()
+    a.init()
+    a.seed(42)
+    let b = Engine.new()
+    b.init()
+    b.seed(42)
+    assert a.patch.resonator_modulation_frequency == b.patch.resonator_modulation_frequency
+    assert a.patch.reverb_diffusion == b.patch.reverb_diffusion
+    assert a.patch.exciter_signature == b.patch.exciter_signature
+}

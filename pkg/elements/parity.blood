@@ -1,0 +1,58 @@
+namespace elements
+
+/// Runs the deterministic parity score (same as the `original/` C harness) into `out`
+/// (300 steps x 32 floats). `elements_tests.blood` checks its aggregates against the C reference.
+pub fn run_capture(scenario: i32, mut out: [f32]) -> (f32, f32, f32) {
+    let eng = Engine.new()
+    eng.init()
+    eng.set_resonator_model(scenario)
+    eng.seed(0x12345678 + scenario.to_u32())
+    eng.patch.resonator_geometry = if scenario == 2 { 0.55 } else { 0.24 }
+    eng.patch.resonator_brightness = 0.5
+    eng.patch.resonator_damping = 0.25
+    eng.patch.resonator_position = 0.3
+    eng.patch.reverb_diffusion = 0.625
+    eng.patch.reverb_lp = 0.7
+    eng.patch.space = if scenario == 0 { 0.5 } else { 0.9 }
+    eng.patch.exciter_envelope_shape = 0.5
+    eng.patch.exciter_bow_level = if scenario == 0 { 0.0 } else { 0.4 }
+    eng.patch.exciter_bow_timbre = 0.5
+    eng.patch.exciter_blow_level = if scenario == 0 { 0.0 } else { 0.5 }
+    eng.patch.exciter_blow_meta = 0.5
+    eng.patch.exciter_blow_timbre = 0.4
+    eng.patch.exciter_strike_level = 0.8
+    eng.patch.exciter_strike_meta = if scenario == 0 { 0.35 } else { 0.65 }
+    eng.patch.exciter_strike_timbre = 0.5
+
+    let main_o: [f32; 16] = [0.0; 16]
+    let aux_o: [f32; 16] = [0.0; 16]
+    let blow: [f32; 16] = [0.0; 16]
+    let strike: [f32; 16] = [0.0; 16]
+    for step in 0..300 {
+        let ps = PerformanceState {
+            gate: if step % 32 < 16 { 1 } else { 0 },
+            note: 60.0 + ((step / 64) % 12).to_f32(),
+            strength: 0.8,
+            modulation: 0.0,
+        }
+        for i in 0..16 {
+            blow[i] = (i.to_f32() - 7.5) * 0.002 * ((step % 5).to_i32() - 2).to_f32()
+            strike[i] = (15 - i).to_f32() * 0.0005 * ((step % 3).to_i32() - 1).to_f32()
+        }
+        let t = step.to_f32() * 0.006
+        eng.patch.resonator_brightness = 0.35 + 0.4 * (step % 37).to_f32() / 37.0
+        eng.patch.resonator_damping = 0.15 + 0.4 * (step % 29).to_f32() / 29.0
+        eng.patch.resonator_position = 0.2 + 0.6 * (step % 23).to_f32() / 23.0
+        eng.patch.resonator_geometry = if scenario == 2 {
+            0.55 + 0.2 * (if t > 0.6 { 1.0 } else { 0.0 })
+        } else {
+            0.2 + 0.2 * (step % 31).to_f32() / 31.0
+        }
+        eng.patch.space = 0.2 + 1.2 * (step % 53).to_f32() / 53.0
+        eng.process(ps, blow, strike, mut main_o, mut aux_o, 16)
+        let base = step * 32
+        for i in 0..16 { out[base + i] = main_o[i] }
+        for i in 0..16 { out[base + 16 + i] = aux_o[i] }
+    }
+    (eng.exciter_level(), eng.resonator_level(), eng.raw_resonator_level())
+}

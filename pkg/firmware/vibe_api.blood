@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: MIT
+// VIBE FM SDK surface used by the RESONANT BODY firmware (Blood port of main.c).
+namespace firmware
+
+pub const P_ENV_SHAPE: i32 = 0
+pub const P_BOW_LEVEL: i32 = 1
+pub const P_BLOW_LEVEL: i32 = 2
+pub const P_STRIKE_LEVEL: i32 = 3
+pub const P_COARSE: i32 = 4
+pub const P_FINE: i32 = 5
+pub const P_FM: i32 = 6
+pub const P_BLOW_META: i32 = 7
+pub const P_STRIKE_META: i32 = 8
+pub const P_BOW_TIMBRE: i32 = 9
+pub const P_BLOW_TIMBRE: i32 = 10
+pub const P_STRIKE_TIMBRE: i32 = 11
+pub const P_GEOMETRY: i32 = 12
+pub const P_BRIGHTNESS: i32 = 13
+pub const P_DAMPING: i32 = 14
+pub const P_POSITION: i32 = 15
+pub const P_SPACE: i32 = 16
+pub const P_MODEL: i32 = 17
+pub const P_MOD_RATE: i32 = 18
+pub const P_MOD_OFFSET: i32 = 19
+pub const P_REVERB_DIFFUSION: i32 = 20
+pub const P_REVERB_LP: i32 = 21
+pub const P_VOLUME: i32 = 22
+pub const P_COUNT: i32 = 23
+
+pub const PAGE_COUNT: i32 = 6
+
+pub const C_BG: u32 = 0x0C100F
+pub const C_BG2: u32 = 0x111716
+pub const C_INK: u32 = 0xEDE9DF
+pub const C_MUTE: u32 = 0x8B9A90
+pub const C_LINE: u32 = 0x21322A
+pub const C_KNOB: u32 = 0x171D1B
+pub const C_RIM: u32 = 0x070A09
+pub const C_TICK: u32 = 0x4A5B51
+pub const C_CAP: u32 = 0xEDE6DA
+pub const C_PINK: u32 = 0xE85D8A
+pub const C_TEAL: u32 = 0x35C9B0
+pub const C_AMBER: u32 = 0xFF9A3C
+pub const C_GOLD: u32 = 0xFFD27A
+pub const C_BLUE: u32 = 0x69A9E8
+pub const C_GLOW: u32 = 0x1A2C24
+
+pub const STAGE_W: i32 = 960
+pub const STAGE_H: i32 = 540
+
+pub const VIBE_EV_PAD: u8 = 1
+pub const VIBE_EV_KEY: u8 = 2
+pub const VIBE_EV_BUTTON: u8 = 3
+pub const VIBE_EV_ENCODER: u8 = 4
+pub const VIBE_EV_NOTE: u8 = 9
+pub const VIBE_EV_PARAM: u8 = 10
+pub const VIBE_EV_TOUCH: u8 = 16
+pub const VIBE_EV_STAGE: u8 = 19
+
+pub const VB_F1: u8 = 0
+pub const VB_F2: u8 = 1
+pub const VB_F3: u8 = 2
+pub const VB_F4: u8 = 3
+pub const VB_F5: u8 = 4
+pub const VB_F6: u8 = 5
+pub const VB_SHIFT: u8 = 6
+pub const VB_ENTER: u8 = 9
+pub const VB_K1: u8 = 10
+pub const VB_K2: u8 = 11
+pub const VB_K3: u8 = 12
+pub const VB_K4: u8 = 13
+pub const VB_K5: u8 = 14
+pub const VB_K6: u8 = 15
+pub const VB_RETURN: u8 = 16
+pub const VB_HOME: u8 = 17
+pub const VB_LEFT: u8 = 18
+pub const VB_MENU: u8 = 19
+pub const VB_RIGHT: u8 = 20
+pub const VB_STOP: u8 = 22
+pub const VB_PLAY: u8 = 23
+pub const VB_DATA_PUSH: u8 = 24
+
+pub const VE_1: u8 = 0
+pub const VE_4: u8 = 3
+pub const VE_A: u8 = 4
+pub const VE_B: u8 = 5
+
+pub const VIBE_STAGE_DOWN: u8 = 0
+pub const VIBE_STAGE_MOVE: u8 = 1
+pub const VIBE_STAGE_UP: u8 = 2
+pub const VIBE_STAGE_WHEEL: u8 = 3
+
+pub const VIBE_TOUCH_DOWN: u8 = 0
+
+pub const VIBE_NOTES: i32 = 1
+pub const VIBE_REQ_AUDIO_INPUT: i32 = 2
+pub const VIBE_STAGE_REPLACES: i32 = 1
+
+pub const VF_NO: i32 = 0
+pub const VF_MOVED: i32 = 1
+pub const VF_PRESS: i32 = 2
+pub const VF_CHANGED: i32 = 3
+pub const VF_ALWAYS: i32 = 0
+
+pub const VG_SMALL: i32 = 0
+pub const VG_MED: i32 = 2
+pub const VG_BIG: i32 = 3
+pub const VG_X2: i32 = 0x100
+
+pub const VG_LEFT: i32 = 0
+pub const VG_CENTER: i32 = 1
+pub const VG_RIGHT: i32 = 2
+
+pub const VIBE_PADS: i32 = 16
+pub const VIBE_SCREEN_W: i32 = 480
+pub const VIBE_SCREEN_H: i32 = 320
+
+pub const DEV_PAD_X0: i32 = 354
+pub const DEV_PAD_Y0: i32 = 202
+pub const DEV_PAD_CW: i32 = 26
+pub const DEV_PAD_CH: i32 = 16
+pub const DEV_PAD_GAP: i32 = 2
+
+pub const STAGE_BADGE_X: i32 = 760
+pub const STAGE_BADGE_Y: i32 = 16
+pub const STAGE_BADGE_W: i32 = 168
+pub const STAGE_BADGE_H: i32 = 44
+
+@derive(Copy)
+@repr(C)
+pub struct VibeEvent {
+    pub type_: u8,
+    pub id: u8,
+    pub down: u8,
+    pub midi: [u8; 3],
+    pub value: f32,
+}
+
+@derive(Copy)
+pub struct ParamDef {
+    id: std.ffi.CStr,
+    name: std.ffi.CStr,
+    min: f32,
+    max: f32,
+    def: f32,
+    unit: std.ffi.CStr,
+    steps: i32,
+}
+
+@derive(Copy)
+pub struct KnobDef {
+    p: i32,
+    cx: i32,
+    cy: i32,
+    r: i32,
+}
+
+pub const PARAMS: [ParamDef; 23] = [
+    ParamDef { id: c"env_shape", name: c"Contour", min: 0.0, max: 1.0, def: 1.0, unit: c"", steps: 0 },
+    ParamDef { id: c"bow_level", name: c"Bow", min: 0.0, max: 1.0, def: 0.0, unit: c"", steps: 0 },
+    ParamDef { id: c"blow_level", name: c"Blow", min: 0.0, max: 1.0, def: 0.0, unit: c"", steps: 0 },
+    ParamDef { id: c"strike_level", name: c"Strike", min: 0.0, max: 1.0, def: 0.8, unit: c"", steps: 0 },
+    ParamDef { id: c"coarse", name: c"Coarse", min: -24.0, max: 24.0, def: 0.0, unit: c"st", steps: 0 },
+    ParamDef { id: c"fine", name: c"Fine", min: -50.0, max: 50.0, def: 0.0, unit: c"ct", steps: 0 },
+    ParamDef { id: c"fm", name: c"FM", min: 0.0, max: 1.0, def: 0.0, unit: c"", steps: 0 },
+    ParamDef { id: c"blow_meta", name: c"Flow", min: 0.0, max: 1.0, def: 0.5, unit: c"", steps: 0 },
+    ParamDef { id: c"strike_meta", name: c"Mallet", min: 0.0, max: 1.0, def: 0.5, unit: c"", steps: 0 },
+    ParamDef { id: c"bow_timbre", name: c"Bow Timbre", min: 0.0, max: 1.0, def: 0.5, unit: c"", steps: 0 },
+    ParamDef { id: c"blow_timbre", name: c"Blow Timbre", min: 0.0, max: 1.0, def: 0.5, unit: c"", steps: 0 },
+    ParamDef { id: c"strike_timbre", name: c"Strike Timb", min: 0.0, max: 1.0, def: 0.5, unit: c"", steps: 0 },
+    ParamDef { id: c"geometry", name: c"Geometry", min: 0.0, max: 1.0, def: 0.2, unit: c"", steps: 0 },
+    ParamDef { id: c"brightness", name: c"Brightness", min: 0.0, max: 1.0, def: 0.5, unit: c"", steps: 0 },
+    ParamDef { id: c"damping", name: c"Damping", min: 0.0, max: 1.0, def: 0.25, unit: c"", steps: 0 },
+    ParamDef { id: c"position", name: c"Position", min: 0.0, max: 1.0, def: 0.3, unit: c"", steps: 0 },
+    ParamDef { id: c"space", name: c"Space", min: 0.0, max: 2.0, def: 0.5, unit: c"", steps: 0 },
+    ParamDef { id: c"model", name: c"Model", min: 0.0, max: 2.0, def: 0.0, unit: c"", steps: 3 },
+    ParamDef { id: c"mod_rate", name: c"Mod Rate", min: 0.0, max: 1.0, def: 0.5, unit: c"", steps: 0 },
+    ParamDef { id: c"mod_offset", name: c"Mod Offset", min: 0.0, max: 1.0, def: 0.5, unit: c"", steps: 0 },
+    ParamDef { id: c"reverb_diffusion", name: c"Rev Diff", min: 0.0, max: 1.0, def: 0.625, unit: c"", steps: 0 },
+    ParamDef { id: c"reverb_lp", name: c"Rev LP", min: 0.0, max: 1.0, def: 0.7, unit: c"", steps: 0 },
+    ParamDef { id: c"volume", name: c"Volume", min: 0.0, max: 1.0, def: 0.8, unit: c"", steps: 0 },
+]
+
+pub const GROUPS: [std.ffi.CStr; 23] = [
+    c"EXCITER", c"EXCITER", c"EXCITER", c"EXCITER",
+    c"RESONATOR", c"RESONATOR", c"RESONATOR",
+    c"EXCITER", c"EXCITER",
+    c"EXCITER", c"EXCITER", c"EXCITER",
+    c"RESONATOR", c"RESONATOR", c"RESONATOR", c"RESONATOR",
+    c"SPACE", c"RESONATOR", c"SPACE", c"SPACE", c"SPACE", c"SPACE",
+    c"OUTPUT",
+]
+
+pub const PANEL_LABEL: [std.ffi.CStr; 23] = [
+    c"CONTOUR", c"BOW", c"BLOW", c"STRIKE",
+    c"COARSE", c"FINE", c"FM",
+    c"FLOW", c"MALLET",
+    c"BOW TIMBRE", c"BLOW TIMBRE", c"STRIKE TIMBRE",
+    c"GEOMETRY", c"BRIGHTNESS", c"DAMPING", c"POSITION",
+    c"SPACE", c"MODEL", c"MOD RATE", c"MOD OFFSET", c"REV DIFF", c"REV LP",
+    c"VOLUME",
+]
+
+pub const MODEL_CHOICES: [std.ffi.CStr; 3] = [c"MODAL", c"STRING", c"STRINGS"]
+
+pub const PAGES: [[i32; 4]; 6] = [
+    [P_GEOMETRY, P_BRIGHTNESS, P_DAMPING, P_POSITION],
+    [P_ENV_SHAPE, P_BOW_LEVEL, P_BLOW_LEVEL, P_STRIKE_LEVEL],
+    [P_BLOW_META, P_BOW_TIMBRE, P_BLOW_TIMBRE, P_STRIKE_TIMBRE],
+    [P_SPACE, P_MOD_RATE, P_MOD_OFFSET, P_REVERB_DIFFUSION],
+    [P_COARSE, P_FINE, P_FM, -1],
+    [P_STRIKE_META, P_REVERB_LP, P_VOLUME, P_MODEL],
+]
+
+pub const PAGE_NAMES: [std.ffi.CStr; 6] = [
+    c"SOUND", c"ENV", c"TIMBRE", c"SPACE", c"TUNE", c"MORE",
+]
+
+pub const PAGE_TABS: [std.ffi.CStr; 6] = [
+    c"1 SOUND", c"2 ENV", c"3 TIMBRE", c"4 SPACE", c"5 TUNE", c"6 MORE",
+]
+
+pub const STAGE_PANEL: [KnobDef; 17] = [
+    KnobDef { p: P_ENV_SHAPE, cx: 70, cy: 105, r: 24 },
+    KnobDef { p: P_BOW_LEVEL, cx: 170, cy: 98, r: 24 },
+    KnobDef { p: P_BLOW_LEVEL, cx: 275, cy: 98, r: 24 },
+    KnobDef { p: P_STRIKE_LEVEL, cx: 375, cy: 104, r: 24 },
+    KnobDef { p: P_COARSE, cx: 600, cy: 96, r: 24 },
+    KnobDef { p: P_FINE, cx: 700, cy: 96, r: 24 },
+    KnobDef { p: P_FM, cx: 820, cy: 108, r: 24 },
+    KnobDef { p: P_BLOW_META, cx: 125, cy: 255, r: 44 },
+    KnobDef { p: P_STRIKE_META, cx: 245, cy: 330, r: 44 },
+    KnobDef { p: P_GEOMETRY, cx: 715, cy: 330, r: 44 },
+    KnobDef { p: P_BRIGHTNESS, cx: 835, cy: 255, r: 44 },
+    KnobDef { p: P_BOW_TIMBRE, cx: 75, cy: 455, r: 22 },
+    KnobDef { p: P_BLOW_TIMBRE, cx: 165, cy: 455, r: 22 },
+    KnobDef { p: P_STRIKE_TIMBRE, cx: 255, cy: 455, r: 22 },
+    KnobDef { p: P_DAMPING, cx: 650, cy: 455, r: 22 },
+    KnobDef { p: P_POSITION, cx: 740, cy: 455, r: 22 },
+    KnobDef { p: P_SPACE, cx: 830, cy: 455, r: 22 },
+]
+
+pub const STAGE_PANEL_N: u64 = 17
+
+pub const HELP_ROWS: [std.ffi.CStr; 22] = [
+    c"KEYS / MIDI", c"play the resonator",
+    c"PADS 1-16", c"play notes C3-D#4, light while held",
+    c"ENCODERS 1-4", c"the four values shown above F1-F6",
+    c"ENCODER A / B", c"volume / selected knob",
+    c"K1-K6", c"sections: SOUND ENV TIMBRE SPACE TUNE MORE",
+    c"F1 / F2 / F3", c"MODEL cycle / HOLD-Release / STOP",
+    c"F4 / F5 / F6", c"RESET this page / PREV page / NEXT page",
+    c"TOUCH", c"tap tabs, knobs, pads or header (header toggles HOLD)",
+    c"IN 1 / IN 2", c"strike / blow excitation audio",
+    c"STAGE", c"full organic control map, drag any knob",
+    c"HOME", c"this overview",
+]
+
+pub const HELP_N: i32 = 11
+
+pub const PAD_COL: [u32; 4] = [C_PINK, C_TEAL, C_AMBER, C_BLUE]
+
+extern service Vibe {
+    fn vibe_notes(flags: i32) = "vibe_notes";
+    fn vibe_request(what: i32) = "vibe_request";
+    fn vibe_input_link(stereo: i32) = "vibe_input_link";
+    fn vibe_label(b: i32, text: std.ffi.CStr) = "vibe_label";
+    fn vibe_param_get(index: i32) -> f32 = "vibe_param_get";
+    fn vibe_param_set(index: i32, value: f32) = "vibe_param_set";
+    fn vibe_frames() -> u64 = "vibe_frames";
+    fn vibe_led_pad(pad: i32, rgb: u32, level: f32) = "vibe_led_pad";
+    fn vibe_led_ring(encoder: i32, value: f32, bipolar: i32) = "vibe_led_ring";
+    fn vd_sin(phase: f32) -> f32 = "vd_sin";
+    fn vg_clear(rgb: u32) = "vg_clear";
+    fn vg_rect(x: i32, y: i32, w: i32, h: i32, rgb: u32) = "vg_rect";
+    fn vg_round(x: i32, y: i32, w: i32, h: i32, r: i32, rgb: u32) = "vg_round";
+    fn vg_line(x0: f32, y0: f32, x1: f32, y1: f32, width: f32, rgb: u32) = "vg_line";
+    fn vg_circle(cx: f32, cy: f32, r: f32, rgb: u32) = "vg_circle";
+    fn vg_tri(x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, rgb: u32) = "vg_tri";
+    fn vg_text(text: std.ffi.CStr, x: i32, y: i32, font: i32, rgb: u32, align: i32) -> i32 = "vg_text";
+    fn vg_text_width(text: std.ffi.CStr, font: i32) -> i32 = "vg_text_width";
+    fn vf_mode(mode: i32) = "vf_mode";
+    fn vf_clicks(on: i32) = "vf_clicks";
+    fn vf_enable(on: i32) = "vf_enable";
+    fn vf_begin() = "vf_begin";
+    fn vf_button(id: i32, x: i32, y: i32, w: i32, h: i32) = "vf_button";
+    fn vf_key(button: i32, x: i32, y: i32, w: i32, h: i32) = "vf_key";
+    fn vf_end(rgb: u32) = "vf_end";
+    fn vf_focus() -> i32 = "vf_focus";
+    fn vf_editing() -> i32 = "vf_editing";
+}
+
+extern service Bridge {
+    fn br_vibe_stage(mut fb: [u16], w: i32, h: i32, bg: u32, flags: i32) = "br_vibe_stage";
+    fn br_vf_value(id: i32, x: i32, y: i32, w: i32, h: i32, mut value: [f32], lo: f32, hi: f32, step: f32) = "br_vf_value";
+    fn br_vf_event(e: VibeEvent) -> i64 = "br_vf_event";
+    fn br_params_begin() = "br_params_begin";
+    fn br_param_add(id: std.ffi.CStr, name: std.ffi.CStr, mn: f32, mx: f32, def: f32, unit: std.ffi.CStr, steps: i32, c0: std.ffi.CStr, c1: std.ffi.CStr, c2: std.ffi.CStr) = "br_param_add";
+    fn br_params_commit() -> i32 = "br_params_commit";
+    fn br_group_add(i: i32, g: std.ffi.CStr) = "br_group_add";
+    fn br_groups_commit(n: i32) = "br_groups_commit";
+    fn br_help_set(i: i32, name: std.ffi.CStr, desc: std.ffi.CStr) = "br_help_set";
+    fn br_vg_controls(title: std.ffi.CStr, n: i32) = "br_vg_controls";
+    fn br_vg_text_bytes(text: [u8], x: i32, y: i32, font: i32, rgb: u32, align: i32) = "br_vg_text_bytes";
+    fn br_input_at(input: i32, idx: i32) -> f32 = "br_input_at";
+    fn resonant_body_state_get() -> u64 = "resonant_body_state_get";
+    fn resonant_body_state_set(h: u64) = "resonant_body_state_set";
+}
+

@@ -1,0 +1,26 @@
+Package {
+    name: "firmware"
+    version: "0.1.0"
+    deps: [Dep { name: "elements" }]
+    ffi: Ffi {
+        symbols: [
+            "vibe_on_init", "vibe_on_flows", "vibe_on_event", "vibe_on_audio", "vibe_on_draw", "vibe_on_stage",
+            "blood_demo_event", "blood_demo_audio", "blood_demo_draw", "blood_demo_stage",
+            "vibe_notes", "vibe_request", "vibe_input_link", "vibe_label",
+            "vibe_param_get", "vibe_param_set", "vibe_frames",
+            "vibe_led_pad", "vibe_led_ring", "vd_sin",
+            "vg_clear", "vg_rect", "vg_round", "vg_line", "vg_circle", "vg_tri",
+            "vg_text", "vg_text_width",
+            "vf_mode", "vf_clicks", "vf_enable", "vf_begin", "vf_button", "vf_key", "vf_end",
+            "vf_focus", "vf_editing",
+            "br_vibe_stage", "br_vf_value", "br_vf_event", "br_params_begin", "br_param_add",
+            "br_params_commit", "br_group_add", "br_groups_commit", "br_help_set", "br_vg_controls", "br_vg_text_bytes", "br_input_at",
+            "resonant_body_state_get", "resonant_body_state_set"
+        ]
+        common: Link {
+            c_sources: ["sdk/src/vibe_sdk.c", "sdk/src/vibe_font.c", "bridges.c", "state_slot.c"]
+            include_dirs: ["sdk/include", "sdk/src"]
+            c_flags: ["-O2"]
+        }
+    }
+}

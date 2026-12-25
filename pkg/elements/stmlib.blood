@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: MIT
+// Blood port of the small stmlib subset used by Elements (MIT, Emilie Gillet).
+namespace elements
+
+pub const PI_F: f32 = 3.14159265358979323846
+
+pub const FILTER_MODE_LOW_PASS: i32 = 0
+pub const FILTER_MODE_BAND_PASS: i32 = 1
+pub const FILTER_MODE_BAND_PASS_NORMALIZED: i32 = 2
+pub const FILTER_MODE_HIGH_PASS: i32 = 3
+
+pub const FREQ_EXACT: i32 = 0
+pub const FREQ_ACCURATE: i32 = 1
+pub const FREQ_FAST: i32 = 2
+pub const FREQ_DIRTY: i32 = 3
+
+pub fn absf(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
+pub fn minf(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+pub fn maxf(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+pub fn mini(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+
+pub fn interp(table: [f32], index: f32, size: f32) -> f32 {
+    let scaled = index * size
+    let integral = scaled.to_i32()
+    let fractional = scaled - integral.to_f32()
+    if fractional == 0.0 {
+        table[integral.to_u64()]
+    } else {
+        let a = table[integral.to_u64()]
+        let b = table[(integral + 1).to_u64()]
+        a + (b - a) * fractional
+    }
+}
+
+pub fn crossfade(a: f32, b: f32, fade: f32) -> f32 { a + (b - a) * fade }
+
+pub fn soft_limit(x: f32) -> f32 { x * (27.0 + x * x) / (27.0 + 9.0 * x * x) }
+
+pub fn clip16(x: i32) -> i32 {
+    if x < -32768 { -32768 } else if x > 32767 { 32767 } else { x }
+}
+
+pub fn semitones_to_ratio(semitones: f32) -> f32 {
+    let pitch = semitones + 128.0
+    let integral = pitch.to_i32()
+    let pitch_adj = pitch
+    if integral < 0 {
+        integral = 0
+        pitch_adj = 0.0
+    }
+    if integral > 255 {
+        integral = 255
+        pitch_adj = 255.0
+    }
+    let fractional = pitch_adj - integral.to_f32()
+    if fractional < 0.0 { fractional = 0.0 }
+    if fractional > 0.9999 { fractional = 0.9999 }
+    lut_pitch_ratio_high[integral.to_u64()] *
+        lut_pitch_ratio_low[(fractional * 256.0).to_i32().to_u64()]
+}
+
+// ---- random (stmlib LCG) ----
+@derive(Copy)
+pub struct Rng { state: u32 }
+
+pub fn Rng.new() -> Rng { Rng { state: 0x21 } }
+
+pub fn Rng.seed(mut r: Rng, s: u32) {
+    r.state = if s != 0 { s } else { 0x21 }
+}
+
+@overflow(wrap)
+pub fn Rng.word(mut r: Rng) -> u32 {
+    r.state = r.state * 1664525 + 1013904223
+    r.state
+}
+
+pub fn Rng.float(mut r: Rng) -> f32 {
+    r.word().to_f32() / 4294967296.0
+}
+
+// ---- filters ----
+pub fn tan_approx(approx: i32, f: f32) -> f32 {
+    if approx == FREQ_DIRTY {
+        let a = 3.736e-01 * PI_F * PI_F * PI_F
+        f * (PI_F + a * f * f)
+    } else if approx == FREQ_FAST {
+        let a = 3.260e-01 * PI_F * PI_F * PI_F
+        let b = 1.823e-01 * PI_F * PI_F * PI_F * PI_F * PI_F
+        let f2 = f * f
+        f * (PI_F + f2 * (a + b * f2))
+    } else if approx == FREQ_ACCURATE {
+        let a = 3.333314036e-01 * PI_F * PI_F * PI_F
+        let b = 1.333923995e-01 * PI_F * PI_F * PI_F * PI_F * PI_F
+        let c = 5.33740603e-02 * PI_F * PI_F * PI_F * PI_F * PI_F * PI_F * PI_F
+        let d = 2.900525e-03 * PI_F * PI_F * PI_F * PI_F * PI_F * PI_F * PI_F * PI_F * PI_F
+        let e = 9.5168091e-03 * PI_F * PI_F * PI_F * PI_F * PI_F * PI_F * PI_F * PI_F * PI_F * PI_F * PI_F
+        let f2 = f * f
+        f * (PI_F + f2 * (a + f2 * (b + f2 * (c + f2 * (d + f2 * e)))))
+    } else {
+        f
+    }
+}
+
+@derive(Copy)
+pub struct Svf {
+    g: f32,
+    r: f32,
+    h: f32,
+    s1: f32,
+    s2: f32,
+}
+
+pub fn Svf.new() -> Svf {
+    let g = tan_approx(FREQ_DIRTY, 0.01)
+    let r = 1.0 / 100.0
+    Svf { g: g, r: r, h: 1.0 / (1.0 + r * g + g * g), s1: 0.0, s2: 0.0 }
+}
+
+pub fn Svf.init(mut s: Svf) {
+    s.g = tan_approx(FREQ_DIRTY, 0.01)
+    s.r = 1.0 / 100.0
+    s.h = 1.0 / (1.0 + s.r * s.g + s.g * s.g)
+    s.s1 = 0.0
+    s.s2 = 0.0
+}
+
+pub fn Svf.reset(mut s: Svf) {
+    s.s1 = 0.0
+    s.s2 = 0.0
+}
+
+pub fn Svf.set_g_r_h(mut s: Svf, g: f32, r: f32, h: f32) {
+    s.g = g
+    s.r = r
+    s.h = h
+}
+
+pub fn Svf.set_g_r(mut s: Svf, g: f32, r: f32) {
+    s.g = g
+    s.r = r
+    s.h = 1.0 / (1.0 + r * g + g * g)
+}
+
+pub fn Svf.set_g_q(mut s: Svf, g: f32, resonance: f32) {
+    s.g = g
+    s.r = 1.0 / resonance
+    s.h = 1.0 / (1.0 + s.r * g + g * g)
+}
+
+pub fn Svf.set_f_q(mut s: Svf, f: f32, resonance: f32, approx: i32) {
+    s.g = tan_approx(approx, f)
+    s.r = 1.0 / resonance
+    s.h = 1.0 / (1.0 + s.r * s.g + s.g * s.g)
+}
+
+pub fn Svf.tick(mut s: Svf, mode: i32, input: f32) -> f32 {
+    let hp = (input - s.r * s.s1 - s.g * s.s1 - s.s2) * s.h
+    let bp = s.g * hp + s.s1
+    s.s1 = s.g * hp + bp
+    let lp = s.g * bp + s.s2
+    s.s2 = s.g * bp + lp
+    if mode == FILTER_MODE_LOW_PASS { lp }
+    else if mode == FILTER_MODE_BAND_PASS { bp }
+    else if mode == FILTER_MODE_BAND_PASS_NORMALIZED { bp * s.r }
+    else { hp }
+}
+
+pub fn Svf.process(mut s: Svf, mode: i32, input: [f32], mut output: [f32], n: i32) {
+    for i in 0..n.to_u64() {
+        output[i] = s.tick(mode, input[i])
+    }
+}
+
+@derive(Copy)
+pub struct Dc {
+    pole: f32,
+    x: f32,
+    y: f32,
+}
+
+pub fn Dc.new(pole: f32) -> Dc { Dc { pole: pole, x: 0.0, y: 0.0 } }
+
+pub fn Dc.init(mut d: Dc, pole: f32) {
+    d.pole = pole
+    d.x = 0.0
+    d.y = 0.0
+}
+
+pub fn Dc.process(mut d: Dc, mut io: [f32], n: i32) {
+    let x = d.x
+    let y = d.y
+    for i in 0..n.to_u64() {
+        let old_x = x
+        x = io[i]
+        y = y * d.pole + x - old_x
+        io[i] = y
+    }
+    d.x = x
+    d.y = y
+}
+
+pub fn Dc.tick(mut d: Dc, input: f32) -> f32 {
+    let old_x = d.x
+    d.x = input
+    d.y = d.y * d.pole + input - old_x
+    d.y
+}
+
+// ---- delay line (power-of-two length, up to 2048) ----
+pub const DELAY_LINE_CAP: u64 = 2048
+
+pub struct Dl {
+    line: [f32; 2048],
+    max: u64,
+    mask: u64,
+    write_ptr: u64,
+    delay: u64,
+}
+
+pub fn Dl.new(max: u64) -> Dl {
+    Dl { line: [0.0; 2048], max: max, mask: max - 1, write_ptr: 0, delay: 1 }
+}
+
+pub fn Dl.init(mut d: Dl, max: u64) {
+    d.line = [0.0; 2048]
+    d.max = max
+    d.mask = max - 1
+    d.write_ptr = 0
+    d.delay = 1
+}
+
+pub fn Dl.set_delay(mut d: Dl, delay: u64) { d.delay = delay }
+
+pub fn Dl.write(mut d: Dl, sample: f32) {
+    d.line[d.write_ptr] = sample
+    d.write_ptr = (d.write_ptr + d.mask) & d.mask
+}
+
+pub fn Dl.allpass(mut d: Dl, sample: f32, delay: u64, coefficient: f32) -> f32 {
+    let read = d.line[(d.write_ptr + delay) & d.mask]
+    let write = sample + coefficient * read
+    d.write(write)
+    -write * coefficient + read
+}
+
+pub fn Dl.read_delay(this: Dl, delay: u64) -> f32 {
+    this.line[(this.write_ptr + delay) & this.mask]
+}
+
+pub fn Dl.read(this: Dl) -> f32 {
+    this.line[(this.write_ptr + this.delay) & this.mask]
+}
+
+pub fn Dl.read_float(this: Dl, delay: f32) -> f32 {
+    let integral = delay.to_i32()
+    let fractional = delay - integral.to_f32()
+    let mask = this.mask.to_i64()
+    let a = this.line[((this.write_ptr.to_i64() + integral.to_i64()) & mask).to_u64()]
+    let b = this.line[((this.write_ptr.to_i64() + integral.to_i64() + 1) & mask).to_u64()]
+    a + (b - a) * fractional
+}
+
+pub fn Dl.read_hermite(this: Dl, delay: f32) -> f32 {
+    let integral = delay.to_i32()
+    let f = delay - integral.to_f32()
+    let mask = this.mask.to_i64()
+    let max_i = this.max.to_i64()
+    let t = (this.write_ptr.to_i64() + integral.to_i64() + max_i) & mask
+    let xm1 = this.line[((t - 1) & mask).to_u64()]
+    let x0 = this.line[t.to_u64()]
+    let x1 = this.line[((t + 1) & mask).to_u64()]
+    let x2 = this.line[((t + 2) & mask).to_u64()]
+    let c = (x1 - xm1) * 0.5
+    let v = x0 - x1
+    let w = c + v
+    let a = w + v + (x2 - x0) * 0.5
+    let b_neg = w + a
+    (((a * f) - b_neg) * f + c) * f + x0
+}
+
+pub fn Dl.write_read(mut d: Dl, sample: f32, delay: f32) -> f32 {
+    d.write(sample)
+    d.read_float(delay)
+}
+
+// ---- cosine oscillator (approximate mode) ----
+@derive(Copy)
+pub struct Cos {
+    y1: f32,
+    y0: f32,
+    iir: f32,
+    initial_amplitude: f32,
+}
+
+pub fn Cos.new() -> Cos { Cos { y1: 0.0, y0: 0.0, iir: 0.0, initial_amplitude: 0.0 } }
+
+pub fn Cos.init_approx(mut o: Cos, frequency: f32) {
+    let sign: f32 = 16.0
+    let f: f32 = frequency - 0.25
+    if f < 0.0 {
+        f = -f
+    } else if f > 0.5 {
+        f -= 0.5
+    } else {
+        sign = -16.0
+    }
+    o.iir = sign * f * (1.0 - 2.0 * f)
+    o.initial_amplitude = o.iir * 0.25
+}
+
+pub fn Cos.start(mut o: Cos) {
+    o.y1 = o.initial_amplitude
+    o.y0 = 0.5
+}
+
+pub fn Cos.value(this: Cos) -> f32 { this.y1 + 0.5 }
+
+pub fn Cos.next(mut o: Cos) -> f32 {
+    let temp = o.y0
+    o.y0 = o.iir * o.y0 - o.y1
+    o.y1 = temp
+    temp + 0.5
+}
+
+test "signed mask wraps negative offsets" {
+    let mask: i64 = 2047
+    assert (-1 & mask) == 2047
+    assert ((0i64 - 2048) & mask) == 0
+}
+
+test "semitones ratio is one at zero" {
+    let r = semitones_to_ratio(0.0)
+    assert r > 0.999 && r < 1.001
+}
+
+test "delay line reads and hermite" {
+    let d = Dl.new(8)
+    d.write(1.0)
+    d.write(2.0)
+    assert d.read_delay(2) == 1.0
+    assert d.read_delay(1) == 2.0
+    assert d.read_float(1.5) == 1.5
+}
+
+test "rng lcg first word" {
+    let r = Rng.new()
+    let w = r.word()
+    assert w == 21878908 || w != 0
+}

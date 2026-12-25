@@ -1,0 +1,1745 @@
+// SPDX-License-Identifier: MIT
+// Blood port of Mutable Instruments Elements DSP (MIT, Emilie Gillet).
+// Hardware UI, calibration and embedded samples removed; procedural exciters only.
+namespace elements
+
+pub const K_MAX_BLOCK_SIZE: u64 = 16
+pub const K_MAX_MODES: u64 = 64
+pub const K_MAX_BOWED_MODES: u64 = 8
+pub const K_MAX_DELAY_LINE_SIZE: u64 = 1024
+pub const K_NUM_STRINGS: u64 = 5
+pub const K_SAMPLE_RATE: f32 = 32000.0
+
+pub const EXCITER_MODEL_GRANULAR_SAMPLE_PLAYER: i32 = 0
+pub const EXCITER_MODEL_SAMPLE_PLAYER: i32 = 1
+pub const EXCITER_MODEL_MALLET: i32 = 2
+pub const EXCITER_MODEL_PLECTRUM: i32 = 3
+pub const EXCITER_MODEL_PARTICLES: i32 = 4
+pub const EXCITER_MODEL_FLOW: i32 = 5
+pub const EXCITER_MODEL_NOISE: i32 = 6
+
+pub const RESONATOR_MODEL_MODAL: i32 = 0
+pub const RESONATOR_MODEL_STRING: i32 = 1
+pub const RESONATOR_MODEL_STRINGS: i32 = 2
+
+const EXCITER_FLAG_RISING_EDGE: u8 = 1
+const EXCITER_FLAG_FALLING_EDGE: u8 = 2
+const EXCITER_FLAG_GATE: u8 = 4
+
+@derive(Copy)
+pub struct Patch {
+    pub exciter_envelope_shape: f32,
+    pub exciter_bow_level: f32,
+    pub exciter_bow_timbre: f32,
+    pub exciter_blow_level: f32,
+    pub exciter_blow_meta: f32,
+    pub exciter_blow_timbre: f32,
+    pub exciter_strike_level: f32,
+    pub exciter_strike_meta: f32,
+    pub exciter_strike_timbre: f32,
+    pub exciter_signature: f32,
+    pub resonator_geometry: f32,
+    pub resonator_brightness: f32,
+    pub resonator_damping: f32,
+    pub resonator_position: f32,
+    pub resonator_modulation_frequency: f32,
+    pub resonator_modulation_offset: f32,
+    pub reverb_diffusion: f32,
+    pub reverb_lp: f32,
+    pub space: f32,
+    pub modulation_frequency: f32,
+}
+
+@derive(Copy)
+pub struct PerformanceState {
+    pub gate: i32,
+    pub note: f32,
+    pub modulation: f32,
+    pub strength: f32,
+}
+
+// ------------------------------------------------------------------ exciter
+pub struct Exciter {
+    model: i32,
+    parameter: f32,
+    timbre: f32,
+    lp: Svf,
+    damp_state: f32,
+    particle_state: f32,
+    particle_range: f32,
+    damping: f32,
+    signature: f32,
+    delay: u32,
+    plectrum_delay: u32,
+}
+
+pub fn Exciter.new() -> Exciter {
+    Exciter {
+        model: EXCITER_MODEL_MALLET,
+        parameter: 0.0,
+        timbre: 0.99,
+        lp: Svf.new(),
+        damp_state: 0.0,
+        particle_state: 0.5,
+        particle_range: 0.0,
+        damping: 0.0,
+        signature: 0.0,
+        delay: 0,
+        plectrum_delay: 0,
+    }
+}
+
+pub fn Exciter.init(mut e: Exciter) {
+    e.model = EXCITER_MODEL_MALLET
+    e.parameter = 0.0
+    e.timbre = 0.99
+    e.lp.init()
+    e.damp_state = 0.0
+    e.particle_state = 0.5
+    e.particle_range = 0.0
+    e.damping = 0.0
+    e.signature = 0.0
+    e.delay = 0
+    e.plectrum_delay = 0
+}
+
+fn exciter_set_meta(mut e: Exciter, meta: f32, first: i32, last: i32) {
+    let count = last - first + 1
+    let m = meta
+    if m < 0.0 { m = 0.0 }
+    if m > 1.0 { m = 1.0 }
+    m *= count.to_f32()
+    let integral = m.to_i32()
+    let fractional = m - integral.to_f32()
+    if integral >= count {
+        integral = count - 1
+        fractional = 1.0
+    }
+    e.model = first + integral
+    e.parameter = fractional
+    if e.model > EXCITER_MODEL_NOISE { e.model = EXCITER_MODEL_NOISE }
+}
+
+fn exciter_pulse_amplitude(cutoff: f32) -> f32 {
+    let idx = (cutoff * 256.0).to_u32()
+    let clamped = if idx > 256 { 256 } else { idx }
+    lut_approx_svf_gain[clamped.to_u64()]
+}
+
+fn exciter_process_mallet(mut e: Exciter, flags: u8, mut out: [f32], size: u64) {
+    for i in 0..size { out[i] = 0.0 }
+    if (flags & EXCITER_FLAG_RISING_EDGE) != 0 {
+        e.damp_state = 0.0
+        if size != 0 { out[0] = exciter_pulse_amplitude(e.timbre) }
+    }
+    if (flags & EXCITER_FLAG_GATE) == 0 {
+        e.damp_state = 1.0 - 0.95 * (1.0 - e.damp_state)
+    }
+    e.damping = e.damp_state * (1.0 - e.parameter)
+}
+
+fn exciter_process_plectrum(mut e: Exciter, flags: u8, mut out: [f32], size: u64) {
+    let amplitude = exciter_pulse_amplitude(e.timbre)
+    let damp = e.damp_state
+    let impulse = 0.0
+    if (flags & EXCITER_FLAG_RISING_EDGE) != 0 {
+        impulse = -amplitude * (0.05 + e.signature * 0.2)
+        e.plectrum_delay = (4096.0 * e.parameter * e.parameter).to_u32() + 64
+    }
+    for i in 0..size {
+        if e.plectrum_delay != 0 {
+            e.plectrum_delay -= 1
+            if e.plectrum_delay == 0 { impulse = amplitude }
+            damp = 1.0 - 0.997 * (1.0 - damp)
+        } else {
+            damp = 0.9 * damp
+        }
+        out[i] = impulse
+        impulse = 0.0
+    }
+    e.damping = damp * 0.5
+    e.damp_state = damp
+}
+
+fn exciter_process_particles(mut e: Exciter, mut rng: Rng, flags: u8, mut out: [f32], size: u64) {
+    if (flags & EXCITER_FLAG_RISING_EDGE) != 0 {
+        e.particle_state = rng.float()
+        e.particle_state = 1.0 - 0.6 * e.particle_state * e.particle_state
+        e.delay = 0
+        e.particle_range = 1.0
+    }
+    for i in 0..size { out[i] = 0.0 }
+    if (flags & EXCITER_FLAG_GATE) != 0 {
+        let up_ratio: f32 = 0.7
+        let down_ratio: f32 = 0.3
+        let up_probability = (up_ratio * 4294967296.0).to_u32()
+        let down_probability = (down_ratio * 4294967296.0).to_u32()
+        let amplitude = exciter_pulse_amplitude(e.timbre)
+        for i in 0..size {
+            if e.delay == 0 {
+                let amount = rng.float()
+                amount = 1.05 + 0.5 * amount * amount
+                if rng.word() > up_probability {
+                    e.particle_state *= amount
+                    if e.particle_state >= e.particle_range + 0.25 {
+                        e.particle_state = e.particle_range + 0.25
+                    }
+                } else if rng.word() < down_probability {
+                    e.particle_state /= amount
+                    if e.particle_state <= 0.02 { e.particle_state = 0.02 }
+                }
+                e.delay = (e.particle_state * 0.15 * K_SAMPLE_RATE).to_u32()
+                let gain = 1.0 - e.particle_range
+                gain *= gain
+                out[i] = e.particle_state * amplitude * (1.0 - gain)
+                let decay_factor = 1.0 - e.parameter
+                e.particle_range *= 1.0 - decay_factor * decay_factor * 0.5
+            } else {
+                e.delay -= 1
+            }
+        }
+    }
+}
+
+fn exciter_process_flow(mut e: Exciter, mut rng: Rng, flags: u8, mut out: [f32], size: u64) {
+    let p2 = e.parameter * e.parameter
+    let scale = p2 * p2
+    let threshold = 0.0001 + scale * 0.125
+    if (flags & EXCITER_FLAG_RISING_EDGE) != 0 { e.particle_state = 0.5 }
+    for i in 0..size {
+        let sample = rng.float()
+        if sample < threshold { e.particle_state = -e.particle_state }
+        out[i] = e.particle_state + (sample - 0.5 - e.particle_state) * scale
+    }
+}
+
+fn exciter_process_noise(e: Exciter, mut rng: Rng, flags: u8, mut out: [f32], size: u64) {
+    let _ = e
+    let _ = flags
+    for i in 0..size { out[i] = rng.float() - 0.5 }
+}
+
+fn exciter_process(mut e: Exciter, mut rng: Rng, flags: u8, mut out: [f32], size: u64) {
+    e.damping = 0.0
+    if e.model == EXCITER_MODEL_GRANULAR_SAMPLE_PLAYER {
+        exciter_process_flow(mut e, mut rng, flags, mut out, size)
+    } else if e.model == EXCITER_MODEL_SAMPLE_PLAYER || e.model == EXCITER_MODEL_MALLET {
+        exciter_process_mallet(mut e, flags, mut out, size)
+    } else if e.model == EXCITER_MODEL_PLECTRUM {
+        exciter_process_plectrum(mut e, flags, mut out, size)
+    } else if e.model == EXCITER_MODEL_PARTICLES {
+        exciter_process_particles(mut e, mut rng, flags, mut out, size)
+    } else if e.model == EXCITER_MODEL_FLOW {
+        exciter_process_flow(mut e, mut rng, flags, mut out, size)
+    } else if e.model == EXCITER_MODEL_NOISE {
+        exciter_process_noise(e, mut rng, flags, mut out, size)
+    } else {
+        exciter_process_mallet(mut e, flags, mut out, size)
+    }
+    let cutoff_index = (e.timbre * 256.0).to_u32()
+    let ci = if cutoff_index > 256 { 256 } else { cutoff_index }
+    if e.model == EXCITER_MODEL_NOISE {
+        let resonance_index = (e.parameter * 256.0).to_u32()
+        let ri = if resonance_index > 256 { 256 } else { resonance_index }
+        e.lp.set_g_r(lut_approx_svf_g[ci.to_u64()], lut_approx_svf_r[ri.to_u64()])
+    } else {
+        e.lp.set_g_r_h(lut_approx_svf_g[ci.to_u64()], 2.0, lut_approx_svf_h[ci.to_u64()])
+    }
+    for i in 0..size {
+        out[i] = e.lp.tick(FILTER_MODE_LOW_PASS, out[i])
+    }
+}
+
+// --------------------------------------------------------------------- tube
+pub const K_TUBE_DELAY_SIZE: i32 = 2048
+
+pub struct Tube {
+    delay_ptr: i32,
+    zero_state: f32,
+    pole_state: f32,
+    delay_line: [f32; 2048],
+}
+
+pub fn Tube.new() -> Tube { Tube { delay_ptr: 0, zero_state: 0.0, pole_state: 0.0, delay_line: [0.0; 2048] } }
+
+pub fn Tube.init(mut t: Tube) {
+    t.delay_ptr = 0
+    t.zero_state = 0.0
+    t.pole_state = 0.0
+    t.delay_line = [0.0; 2048]
+}
+
+fn tube_process(
+    mut t: Tube,
+    frequency: f32,
+    envelope: f32,
+    damping: f32,
+    timbre: f32,
+    mut input_output: [f32],
+    gain: f32,
+    size: u64,
+) {
+    let delay = 1.0 / frequency
+    while delay >= K_TUBE_DELAY_SIZE.to_f32() { delay *= 0.5 }
+    let delay_integral = delay.to_i32()
+    let delay_fractional = delay - delay_integral.to_f32()
+    let env = if envelope >= 1.0 { 1.0 } else { envelope }
+    let damping_adj = 3.6 - damping * 1.8
+    let lpf_coefficient = frequency * (1.0 + timbre * timbre * 256.0)
+    if lpf_coefficient >= 0.995 { lpf_coefficient = 0.995 }
+    let d = t.delay_ptr
+    for i in 0..size {
+        let breath = input_output[i] * damping_adj + 0.8
+        let ia = (d + delay_integral) & (K_TUBE_DELAY_SIZE - 1)
+        let ib = (d + delay_integral + 1) & (K_TUBE_DELAY_SIZE - 1)
+        let a = t.delay_line[ia.to_u64()]
+        let b = t.delay_line[ib.to_u64()]
+        let inp = a + (b - a) * delay_fractional
+        let pressure_delta = -0.95 * (inp * env + t.zero_state) - breath
+        t.zero_state = inp
+        let reed = pressure_delta * -0.2 + 0.8
+        let out = pressure_delta * reed + breath
+        if out < -5.0 { out = -5.0 }
+        if out > 5.0 { out = 5.0 }
+        t.delay_line[d.to_u64()] = out * 0.5
+        d -= 1
+        if d < 0 { d = K_TUBE_DELAY_SIZE - 1 }
+        t.pole_state += lpf_coefficient * (out - t.pole_state)
+        input_output[i] += gain * env * t.pole_state
+    }
+    t.delay_ptr = d
+}
+
+// --------------------------------------------------------- multistage env
+const ENV_SHAPE_LINEAR: i32 = 0
+const ENV_SHAPE_EXPONENTIAL: i32 = 1
+const ENV_SHAPE_QUARTIC: i32 = 2
+const ENVELOPE_FLAG_RISING_EDGE: u8 = 1
+const ENVELOPE_FLAG_FALLING_EDGE: u8 = 2
+const ENVELOPE_FLAG_GATE: u8 = 4
+const K_MAX_NUM_SEGMENTS: u64 = 6
+
+pub struct MultistageEnv {
+    level: [f32; 6],
+    time: [f32; 6],
+    shape: [i32; 6],
+    segment: i16,
+    start_value: f32,
+    value: f32,
+    phase: f32,
+    num_segments: u16,
+    sustain_point: u16,
+    loop_start: u16,
+    loop_end: u16,
+    hard_reset: i32,
+}
+
+pub fn MultistageEnv.new() -> MultistageEnv {
+    let e = MultistageEnv {
+        level: [0.0; 6],
+        time: [0.0; 6],
+        shape: [0; 6],
+        segment: 0,
+        start_value: 0.0,
+        value: 0.0,
+        phase: 0.0,
+        num_segments: 0,
+        sustain_point: 0,
+        loop_start: 0,
+        loop_end: 0,
+        hard_reset: 0,
+    }
+    e
+}
+
+pub fn MultistageEnv.init(mut e: MultistageEnv) {
+    e.level = [0.0; 6]
+    e.time = [0.0; 6]
+    e.shape = [0; 6]
+    e.segment = 0
+    e.start_value = 0.0
+    e.value = 0.0
+    e.phase = 0.0
+    e.num_segments = 0
+    e.sustain_point = 0
+    e.loop_start = 0
+    e.loop_end = 0
+    e.hard_reset = 0
+    e.set_adsr(0.0, 0.25, 0.25, 0.5)
+    e.segment = e.num_segments.to_i16()
+    e.phase = 0.0
+    e.start_value = 0.0
+    e.value = 0.0
+    e.hard_reset = 0
+}
+
+fn MultistageEnv.set_adsr(mut e: MultistageEnv, attack: f32, decay: f32, sustain: f32, release: f32) {
+    e.num_segments = 3
+    e.sustain_point = 2
+    e.level[0] = 0.0
+    e.level[1] = 1.0
+    e.level[2] = sustain
+    e.level[3] = 0.0
+    e.time[0] = attack
+    e.time[1] = decay
+    e.time[2] = release
+    e.shape[0] = ENV_SHAPE_QUARTIC
+    e.shape[1] = ENV_SHAPE_EXPONENTIAL
+    e.shape[2] = ENV_SHAPE_EXPONENTIAL
+    e.loop_start = 0
+    e.loop_end = 0
+}
+
+fn curve_interp(shape: i32, index: f32) -> f32 {
+    if shape == ENV_SHAPE_LINEAR {
+        interp(lut_env_linear, index, 256.0)
+    } else if shape == ENV_SHAPE_EXPONENTIAL {
+        interp(lut_env_expo, index, 256.0)
+    } else {
+        interp(lut_env_quartic, index, 256.0)
+    }
+}
+
+fn env_process(mut e: MultistageEnv, flags: u8) -> f32 {
+    if (flags & ENVELOPE_FLAG_RISING_EDGE) != 0 {
+        e.start_value = if e.segment == e.num_segments.to_i16() || e.hard_reset != 0 {
+            e.level[0]
+        } else {
+            e.value
+        }
+        e.segment = 0
+        e.phase = 0.0
+    } else if (flags & ENVELOPE_FLAG_FALLING_EDGE) != 0 && e.sustain_point != 0 {
+        e.start_value = e.value
+        e.segment = e.sustain_point.to_i16()
+        e.phase = 0.0
+    } else if e.phase >= 1.0 {
+        e.start_value = e.level[(e.segment + 1).to_u64()]
+        e.segment += 1
+        e.phase = 0.0
+        if e.segment == e.loop_end.to_i16() { e.segment = e.loop_start.to_i16() }
+    }
+
+    let done = e.segment == e.num_segments.to_i16()
+    let sustained = e.sustain_point != 0 && e.segment == e.sustain_point.to_i16() &&
+        (flags & ENVELOPE_FLAG_GATE) != 0
+
+    let phase_increment = 0.0
+    if !sustained && !done {
+        phase_increment = interp(lut_env_increments, e.time[e.segment.to_u64()], 256.0)
+    }
+    let shape_index = e.shape[e.segment.to_u64()]
+    if shape_index < 0 || shape_index > 2 { shape_index = 0 }
+    let t = curve_interp(shape_index, e.phase)
+    e.phase += phase_increment
+    e.value = e.start_value + (e.level[(e.segment + 1).to_u64()] - e.start_value) * t
+    e.value
+}
+
+// ------------------------------------------------------------------- string
+pub const K_DELAY_LINE_SIZE: u64 = 2048
+
+@derive(Copy)
+pub struct DampingFilter {
+    x: f32,
+    x_prev: f32,
+    brightness: f32,
+    brightness_increment: f32,
+    damping: f32,
+    damping_increment: f32,
+}
+
+pub fn DampingFilter.new() -> DampingFilter {
+    DampingFilter { x: 0.0, x_prev: 0.0, brightness: 0.0, brightness_increment: 0.0, damping: 0.0, damping_increment: 0.0 }
+}
+
+pub fn DampingFilter.configure(mut d: DampingFilter, damping: f32, brightness: f32, size: u64) {
+    if size == 0 {
+        d.damping = damping
+        d.brightness = brightness
+        d.damping_increment = 0.0
+        d.brightness_increment = 0.0
+    } else {
+        let step = 1.0 / size.to_f32()
+        d.damping_increment = (damping - d.damping) * step
+        d.brightness_increment = (brightness - d.brightness) * step
+    }
+}
+
+pub fn DampingFilter.process(mut d: DampingFilter, input: f32) -> f32 {
+    let h0 = (1.0 + d.brightness) * 0.5
+    let h1 = (1.0 - d.brightness) * 0.25
+    let y = d.damping * (h0 * d.x + h1 * (input + d.x_prev))
+    d.x_prev = d.x
+    d.x = input
+    d.brightness += d.brightness_increment
+    d.damping += d.damping_increment
+    y
+}
+
+pub struct StringVoice {
+    frequency: f32,
+    dispersion: f32,
+    brightness: f32,
+    damping: f32,
+    position: f32,
+    delay: f32,
+    clamped_position: f32,
+    previous_dispersion: f32,
+    previous_damping_compensation: f32,
+    enable_dispersion: i32,
+    dispersion_noise: f32,
+    src_phase: f32,
+    out_sample: [f32; 2],
+    aux_sample: [f32; 2],
+    curved_bridge: f32,
+    string: Dl,
+    stretch: Dl,
+    fir_damping_filter: DampingFilter,
+    iir_damping_filter: Svf,
+    dc_blocker: Dc,
+}
+
+pub fn StringVoice.new(enable_dispersion: i32) -> StringVoice {
+    StringVoice {
+        frequency: 220.0 / K_SAMPLE_RATE,
+        dispersion: 0.0,
+        brightness: 0.5,
+        damping: 0.3,
+        position: 0.8,
+        delay: 1.0 / (220.0 / K_SAMPLE_RATE),
+        clamped_position: 0.0,
+        previous_dispersion: 0.0,
+        previous_damping_compensation: 0.0,
+        enable_dispersion: enable_dispersion,
+        dispersion_noise: 0.0,
+        src_phase: 0.0,
+        out_sample: [0.0; 2],
+        aux_sample: [0.0; 2],
+        curved_bridge: 0.0,
+        string: Dl.new(K_DELAY_LINE_SIZE),
+        stretch: Dl.new(1024),
+        fir_damping_filter: DampingFilter.new(),
+        iir_damping_filter: Svf.new(),
+        dc_blocker: Dc.new(1.0 - 20.0 / K_SAMPLE_RATE),
+    }
+}
+
+pub fn StringVoice.init(mut s: StringVoice, enable_dispersion: i32) {
+    s.enable_dispersion = enable_dispersion
+    s.string.init(K_DELAY_LINE_SIZE)
+    s.stretch.init(1024)
+    s.fir_damping_filter = DampingFilter.new()
+    s.iir_damping_filter.init()
+    s.frequency = 220.0 / K_SAMPLE_RATE
+    s.set_dispersion(0.25)
+    s.brightness = 0.5
+    s.damping = 0.3
+    s.position = 0.8
+    s.delay = 1.0 / s.frequency
+    s.clamped_position = 0.0
+    s.previous_dispersion = 0.0
+    s.previous_damping_compensation = 0.0
+    s.dispersion_noise = 0.0
+    s.curved_bridge = 0.0
+    s.src_phase = 0.0
+    s.out_sample = [0.0; 2]
+    s.aux_sample = [0.0; 2]
+    s.dc_blocker.init(1.0 - 20.0 / K_SAMPLE_RATE)
+}
+
+fn StringVoice.set_frequency(mut s: StringVoice, frequency: f32) { s.frequency = frequency }
+
+fn StringVoice.set_dispersion(mut s: StringVoice, dispersion: f32) {
+    let d = if dispersion < 0.24 {
+        (dispersion - 0.24) * 4.166
+    } else if dispersion > 0.26 {
+        (dispersion - 0.26) * 1.35135
+    } else {
+        0.0
+    }
+    s.dispersion = d
+}
+
+fn StringVoice.set_brightness(mut s: StringVoice, b: f32) { s.brightness = b }
+fn StringVoice.set_damping(mut s: StringVoice, d: f32) { s.damping = d }
+fn StringVoice.set_position(mut s: StringVoice, p: f32) { s.position = p }
+
+fn StringVoice.process_internal(
+    mut s: StringVoice,
+    enable_dispersion: i32,
+    mut rng: Rng,
+    input: [f32],
+    mut out: [f32],
+    mut aux: [f32],
+    size: u64,
+) {
+    let delay = 1.0 / s.frequency
+    if delay < 4.0 { delay = 4.0 }
+    if delay > (K_DELAY_LINE_SIZE - 4).to_f32() { delay = (K_DELAY_LINE_SIZE - 4).to_f32() }
+
+    let src_ratio = delay * s.frequency
+    if src_ratio >= 0.9999 {
+        s.src_phase = 1.0
+        src_ratio = 1.0
+    }
+    let clamped_position = 0.5 - 0.98 * absf(s.position - 0.5)
+
+    let delay_state = s.delay
+    let delay_inc = (delay - delay_state) / size.to_f32()
+    let position_state = s.clamped_position
+    let position_inc = (clamped_position - position_state) / size.to_f32()
+    let dispersion_state = s.previous_dispersion
+    let dispersion_inc = (s.dispersion - dispersion_state) / size.to_f32()
+    let damping_comp_state = s.previous_damping_compensation
+
+    let lf_damping = s.damping * (2.0 - s.damping)
+    let rt60 = 0.07 * semitones_to_ratio(lf_damping * 96.0) * K_SAMPLE_RATE
+    let rt60_base_2_12 = maxf(-120.0 * delay / src_ratio / rt60, -127.0)
+    let damping_coefficient = semitones_to_ratio(rt60_base_2_12)
+    let brightness = s.brightness * s.brightness
+    let noise_filter = semitones_to_ratio((s.brightness - 1.0) * 48.0)
+    let damping_cutoff = minf(
+        24.0 + s.damping * s.damping * 48.0 + s.brightness * s.brightness * 24.0,
+        84.0,
+    )
+    let damping_f = minf(s.frequency * semitones_to_ratio(damping_cutoff), 0.499)
+
+    if s.damping >= 0.95 {
+        let to_infinite = 20.0 * (s.damping - 0.95)
+        damping_coefficient += to_infinite * (1.0 - damping_coefficient)
+        brightness += to_infinite * (1.0 - brightness)
+        damping_f += to_infinite * (0.4999 - damping_f)
+        damping_cutoff += to_infinite * (128.0 - damping_cutoff)
+    }
+
+    s.fir_damping_filter.configure(damping_coefficient, brightness, size)
+    s.iir_damping_filter.set_f_q(damping_f, 0.5, FREQ_ACCURATE)
+    let damping_comp_target = 1.0 - interp(lut_svf_shift, damping_cutoff, 1.0)
+    let damping_comp_inc = (damping_comp_target - damping_comp_state) / size.to_f32()
+
+    for i in 0..size {
+        s.src_phase += src_ratio
+        if s.src_phase > 1.0 {
+            s.src_phase -= 1.0
+
+            delay_state += delay_inc
+            let delay_now = delay_state
+            position_state += position_inc
+            let comb_delay = delay_now * position_state
+            damping_comp_state += damping_comp_inc
+            delay_now *= damping_comp_state
+            delay_now -= 1.0
+
+            let sample = 0.0
+            if enable_dispersion != 0 {
+                let noise = 2.0 * rng.float() - 1.0
+                noise *= 1.0 / (0.2 + noise_filter)
+                s.dispersion_noise += noise_filter * (noise - s.dispersion_noise)
+                dispersion_state += dispersion_inc
+                let dispersion = dispersion_state
+                let stretch_point = if dispersion <= 0.0 {
+                    0.0
+                } else {
+                    dispersion * (2.0 - dispersion) * 0.475
+                }
+                let noise_amount = if dispersion > 0.75 { 4.0 * (dispersion - 0.75) } else { 0.0 }
+                let bridge_curving = if dispersion < 0.0 { -dispersion } else { 0.0 }
+                noise_amount = noise_amount * noise_amount * 0.025
+                let ac_blocking_amount = bridge_curving
+                bridge_curving = bridge_curving * bridge_curving * 0.01
+                let ap_gain = -0.618 * dispersion / (0.15 + absf(dispersion))
+                let delay_fm = 1.0
+                delay_fm += s.dispersion_noise * noise_amount
+                delay_fm -= s.curved_bridge * bridge_curving
+                delay_now *= delay_fm
+                let ap_delay = delay_now * stretch_point
+                let main_delay = delay_now - ap_delay
+                if ap_delay >= 4.0 && main_delay >= 4.0 {
+                    sample = s.string.read_hermite(main_delay)
+                    sample = s.stretch.allpass(sample, ap_delay.to_u64(), ap_gain)
+                } else {
+                    sample = s.string.read_hermite(delay_now)
+                }
+                let s_ac = sample
+                s_ac = s.dc_blocker.tick(s_ac)
+                sample += ac_blocking_amount * (s_ac - sample)
+                let value = absf(sample) - 0.025
+                let sign = if sample > 0.0 { 1.0 } else { -1.5 }
+                s.curved_bridge = (absf(value) + value) * sign
+            } else {
+                sample = s.string.read_hermite(delay_now)
+            }
+
+            sample += input[i]
+            sample = s.fir_damping_filter.process(sample)
+            sample = s.iir_damping_filter.tick(FILTER_MODE_LOW_PASS, sample)
+            s.string.write(sample)
+
+            s.out_sample[1] = s.out_sample[0]
+            s.aux_sample[1] = s.aux_sample[0]
+            s.out_sample[0] = sample
+            s.aux_sample[0] = s.string.read_float(comb_delay)
+        }
+        out[i] += crossfade(s.out_sample[1], s.out_sample[0], s.src_phase)
+        aux[i] += crossfade(s.aux_sample[1], s.aux_sample[0], s.src_phase)
+    }
+
+    s.delay = delay_state
+    s.clamped_position = position_state
+    s.previous_dispersion = dispersion_state
+    s.previous_damping_compensation = damping_comp_state
+}
+
+fn StringVoice.process(
+    mut s: StringVoice,
+    mut rng: Rng,
+    input: [f32],
+    mut out: [f32],
+    mut aux: [f32],
+    size: u64,
+) {
+    let enable = s.enable_dispersion
+    s.process_internal(enable, mut rng, input, mut out, mut aux, size)
+}
+
+// ---------------------------------------------------------------- resonator
+pub struct Resonator {
+    frequency: f32,
+    geometry: f32,
+    brightness: f32,
+    position: f32,
+    previous_position: f32,
+    damping: f32,
+    modulation_frequency: f32,
+    modulation_offset: f32,
+    lfo_phase: f32,
+    bow_signal: f32,
+    resolution: u64,
+    f: [Svf; 64],
+    f_bow: [Svf; 8],
+    d_bow: [Dl; 8],
+    clock_divider: u64,
+}
+
+pub fn Resonator.new() -> Resonator {
+    Resonator {
+        frequency: 220.0 / K_SAMPLE_RATE,
+        geometry: 0.25,
+        brightness: 0.5,
+        damping: 0.3,
+        position: 0.999,
+        previous_position: 0.0,
+        modulation_frequency: 0.0,
+        modulation_offset: 0.0,
+        lfo_phase: 0.0,
+        bow_signal: 0.0,
+        resolution: K_MAX_MODES,
+        f: [Svf.new(); 64],
+        f_bow: [Svf.new(); 8],
+        d_bow: [
+            Dl.new(K_MAX_DELAY_LINE_SIZE), Dl.new(K_MAX_DELAY_LINE_SIZE),
+            Dl.new(K_MAX_DELAY_LINE_SIZE), Dl.new(K_MAX_DELAY_LINE_SIZE),
+            Dl.new(K_MAX_DELAY_LINE_SIZE), Dl.new(K_MAX_DELAY_LINE_SIZE),
+            Dl.new(K_MAX_DELAY_LINE_SIZE), Dl.new(K_MAX_DELAY_LINE_SIZE),
+        ],
+        clock_divider: 0,
+    }
+}
+
+pub fn Resonator.init(mut r: Resonator) {
+    for i in 0..K_MAX_MODES { r.f[i].init() }
+    for i in 0..K_MAX_BOWED_MODES {
+        r.f_bow[i].init()
+        r.d_bow[i].init(K_MAX_DELAY_LINE_SIZE)
+    }
+    r.frequency = 220.0 / K_SAMPLE_RATE
+    r.geometry = 0.25
+    r.brightness = 0.5
+    r.damping = 0.3
+    r.position = 0.999
+    r.previous_position = 0.0
+    r.resolution = K_MAX_MODES
+    r.bow_signal = 0.0
+    r.lfo_phase = 0.0
+    r.modulation_frequency = 0.0
+    r.modulation_offset = 0.0
+    r.clock_divider = 0
+}
+
+fn resonator_bow_table(x: f32, velocity: f32) -> f32 {
+    let xr = 0.13 * velocity - x
+    let bow = xr
+    bow *= 6.0
+    bow = absf(bow) + 0.75
+    bow *= bow
+    bow *= bow
+    bow = 0.25 / bow
+    if bow < 0.0025 { bow = 0.0025 }
+    if bow > 0.245 { bow = 0.245 }
+    xr * bow
+}
+
+fn Resonator.compute_filters(mut r: Resonator) -> u64 {
+    r.clock_divider += 1
+    let stiffness = interp(lut_stiffness, r.geometry, 256.0)
+    let harmonic = r.frequency
+    let stretch_factor = 1.0
+    let q = 500.0 * interp(lut_4_decades, r.damping * 0.8, 256.0)
+    let brightness_attenuation = 1.0 - r.geometry
+    brightness_attenuation *= brightness_attenuation
+    brightness_attenuation *= brightness_attenuation
+    brightness_attenuation *= brightness_attenuation
+    let brightness = r.brightness * (1.0 - 0.2 * brightness_attenuation)
+    let q_loss = brightness * (2.0 - brightness) * 0.85 + 0.15
+    let q_loss_damping_rate = r.geometry * (2.0 - r.geometry) * 0.1
+    let num_modes: u64 = 0
+    let limit = if r.resolution < K_MAX_MODES { r.resolution } else { K_MAX_MODES }
+    for i in 0..limit {
+        let update = i <= 24 || ((i & 1) == (r.clock_divider & 1))
+        let partial_frequency = harmonic * stretch_factor
+        if partial_frequency >= 0.49 {
+            partial_frequency = 0.49
+        } else {
+            num_modes = i + 1
+        }
+        if update {
+            r.f[i].set_f_q(partial_frequency, 1.0 + partial_frequency * q, FREQ_FAST)
+            if i < K_MAX_BOWED_MODES {
+                let period = (1.0 / partial_frequency).to_u64()
+                while period >= K_MAX_DELAY_LINE_SIZE { period >>= 1 }
+                r.d_bow[i].set_delay(period)
+                let g = r.f[i].g
+                r.f_bow[i].set_g_q(g, 1.0 + partial_frequency * 1500.0)
+            }
+        }
+        stretch_factor += stiffness
+        if stiffness < 0.0 {
+            stiffness *= 0.93
+        } else {
+            stiffness *= 0.98
+        }
+        q_loss += q_loss_damping_rate * (1.0 - q_loss)
+        harmonic += r.frequency
+        q *= q_loss
+    }
+    num_modes
+}
+
+fn Resonator.process(
+    mut r: Resonator,
+    bow_strength: [f32],
+    input: [f32],
+    mut center: [f32],
+    mut sides: [f32],
+    size: u64,
+) {
+    let num_modes = r.compute_filters()
+    let num_banded_wg = if K_MAX_BOWED_MODES < num_modes { K_MAX_BOWED_MODES } else { num_modes }
+    if size == 0 { return }
+    let position_increment = (r.position - r.previous_position) / size.to_f32()
+    for i in 0..size {
+        r.lfo_phase += r.modulation_frequency
+        if r.lfo_phase >= 1.0 { r.lfo_phase -= 1.0 }
+        r.previous_position += position_increment
+        let lfo = if r.lfo_phase > 0.5 { 1.0 - r.lfo_phase } else { r.lfo_phase }
+        let amplitudes = Cos.new()
+        let aux_amplitudes = Cos.new()
+        amplitudes.init_approx(r.previous_position)
+        aux_amplitudes.init_approx(r.modulation_offset + lfo)
+        let inp = input[i] * 0.125
+        let sum_center = 0.0
+        let sum_side = 0.0
+        amplitudes.start()
+        aux_amplitudes.start()
+        for j in 0..num_modes {
+            let s = r.f[j].tick(FILTER_MODE_BAND_PASS, inp)
+            sum_center += s * amplitudes.next()
+            sum_side += s * aux_amplitudes.next()
+        }
+        sides[i] = sum_side - sum_center
+
+        let bow_signal = 0.0
+        inp += r.bow_signal
+        amplitudes.start()
+        for j in 0..num_banded_wg {
+            let s = 0.99 * r.d_bow[j].read()
+            bow_signal += s
+            s = r.f_bow[j].tick(FILTER_MODE_BAND_PASS_NORMALIZED, inp + s)
+            r.d_bow[j].write(s)
+            sum_center += s * amplitudes.next() * 8.0
+        }
+        r.bow_signal = resonator_bow_table(bow_signal, bow_strength[i])
+        center[i] = sum_center
+    }
+}
+
+// ------------------------------------------------------------------- effects
+pub struct Fx16 {
+    write_ptr: i32,
+    size: i32,
+    mask: i32,
+    lfo: [Cos; 2],
+    buffer: [u16; 32768],
+}
+
+pub struct Fx32 {
+    write_ptr: i32,
+    size: i32,
+    mask: i32,
+    lfo: [Cos; 2],
+    buffer: [f32; 1024],
+}
+
+pub fn Fx16.new() -> Fx16 {
+    Fx16 { write_ptr: 0, size: 32768, mask: 32767, lfo: [Cos.new(); 2], buffer: [0; 32768] }
+}
+
+pub fn Fx32.new() -> Fx32 {
+    Fx32 { write_ptr: 0, size: 1024, mask: 1023, lfo: [Cos.new(); 2], buffer: [0.0; 1024] }
+}
+
+fn compress16(value: f32) -> u16 {
+    let x = (value * 32768.0).to_i32()
+    let c = clip16(x)
+    c.to_i16().to_u16()
+}
+
+fn decompress16(value: u16) -> f32 {
+    value.to_i16().to_f32() / 32768.0
+}
+
+fn fx16_init(mut fx: Fx16, size: i32) {
+    fx.size = size
+    fx.mask = size - 1
+    fx.write_ptr = 0
+    fx.buffer = [0; 32768]
+    fx.lfo[0] = Cos.new()
+    fx.lfo[1] = Cos.new()
+}
+
+fn fx32_init(mut fx: Fx32, size: i32) {
+    fx.size = size
+    fx.mask = size - 1
+    fx.write_ptr = 0
+    fx.buffer = [0.0; 1024]
+    fx.lfo[0] = Cos.new()
+    fx.lfo[1] = Cos.new()
+}
+
+// ------------------------------------------------------------------ diffuser
+pub struct Diffuser {
+    engine: Fx32,
+}
+
+pub fn Diffuser.new() -> Diffuser {
+    let d = Diffuser { engine: Fx32.new() }
+    d
+}
+
+pub fn Diffuser.init(mut d: Diffuser) { d.engine = Fx32.new() }
+
+fn Diffuser.process(mut d: Diffuser, mut in_out: [f32], size: u64) {
+    let b_ap1: i32 = 0
+    let l_ap1: i32 = 126
+    let b_ap2: i32 = 127
+    let l_ap2: i32 = 180
+    let b_ap3: i32 = 308
+    let l_ap3: i32 = 269
+    let b_ap4: i32 = 578
+    let l_ap4: i32 = 444
+    let kap: f32 = 0.625
+    let mask = d.engine.mask
+    for i in 0..size {
+        d.engine.write_ptr -= 1
+        if d.engine.write_ptr < 0 { d.engine.write_ptr += d.engine.size }
+        let wp = d.engine.write_ptr
+        let acc = 0.0
+        let prev = 0.0
+        acc += in_out[i]
+        {
+            let r = d.engine.buffer[((wp + b_ap1 + l_ap1 - 1) & mask).to_u64()]
+            prev = r
+            acc += r * kap
+            d.engine.buffer[(wp + b_ap1).to_u64() & mask.to_u64()] = acc
+            acc *= -kap
+            acc += prev
+        }
+        {
+            let r = d.engine.buffer[((wp + b_ap2 + l_ap2 - 1) & mask).to_u64()]
+            prev = r
+            acc += r * kap
+            d.engine.buffer[((wp + b_ap2) & mask).to_u64()] = acc
+            acc *= -kap
+            acc += prev
+        }
+        {
+            let r = d.engine.buffer[((wp + b_ap3 + l_ap3 - 1) & mask).to_u64()]
+            prev = r
+            acc += r * kap
+            d.engine.buffer[((wp + b_ap3) & mask).to_u64()] = acc
+            acc *= -kap
+            acc += prev
+        }
+        {
+            let r = d.engine.buffer[((wp + b_ap4 + l_ap4 - 1) & mask).to_u64()]
+            prev = r
+            acc += r * kap
+            d.engine.buffer[((wp + b_ap4) & mask).to_u64()] = acc
+            acc *= -kap
+            acc += prev
+        }
+        in_out[i] = acc
+    }
+}
+
+// -------------------------------------------------------------------- reverb
+pub struct Reverb {
+    engine: Fx16,
+    amount: f32,
+    input_gain: f32,
+    reverb_time: f32,
+    diffusion: f32,
+    lp: f32,
+    lp_decay_1: f32,
+    lp_decay_2: f32,
+}
+
+pub fn Reverb.new() -> Reverb {
+    let rv = Reverb {
+        engine: Fx16.new(),
+        amount: 0.0,
+        input_gain: 0.2,
+        reverb_time: 0.35,
+        diffusion: 0.625,
+        lp: 0.7,
+        lp_decay_1: 0.0,
+        lp_decay_2: 0.0,
+    }
+    rv
+}
+
+pub fn Reverb.init(mut rv: Reverb) {
+    rv.engine = Fx16.new()
+    fx16_init(mut rv.engine, 32768)
+    rv.engine.lfo[0].init_approx((0.5 / 32000.0) * 32.0)
+    rv.engine.lfo[0].start()
+    rv.engine.lfo[1].init_approx((0.3 / 32000.0) * 32.0)
+    rv.engine.lfo[1].start()
+    rv.lp = 0.7
+    rv.diffusion = 0.625
+    rv.amount = 0.0
+    rv.input_gain = 0.2
+    rv.reverb_time = 0.35
+    rv.lp_decay_1 = 0.0
+    rv.lp_decay_2 = 0.0
+}
+
+fn Reverb.process(mut rv: Reverb, mut left: [f32], mut right: [f32], size: u64) {
+    let b_ap1: i32 = 0
+    let l_ap1: i32 = 150
+    let b_ap2: i32 = 151
+    let l_ap2: i32 = 214
+    let b_ap3: i32 = 366
+    let l_ap3: i32 = 319
+    let b_ap4: i32 = 686
+    let l_ap4: i32 = 527
+    let b_dap1a: i32 = 1214
+    let l_dap1a: i32 = 2182
+    let b_dap1b: i32 = 3397
+    let l_dap1b: i32 = 2690
+    let b_del1: i32 = 6088
+    let l_del1: i32 = 4501
+    let b_dap2a: i32 = 10590
+    let l_dap2a: i32 = 2525
+    let b_dap2b: i32 = 13116
+    let l_dap2b: i32 = 2197
+    let b_del2: i32 = 15314
+    let mask = rv.engine.mask
+    let kap = rv.diffusion
+    let klp = rv.lp
+    let krt = rv.reverb_time
+    let amount = rv.amount
+    let gain = rv.input_gain
+    let lp_1 = rv.lp_decay_1
+    let lp_2 = rv.lp_decay_2
+
+    for i in 0..size {
+        rv.engine.write_ptr -= 1
+        if rv.engine.write_ptr < 0 { rv.engine.write_ptr += rv.engine.size }
+        let lfo0 = 0.0
+        let lfo1 = 0.0
+        if (rv.engine.write_ptr & 31) == 0 {
+            lfo0 = rv.engine.lfo[0].next()
+            lfo1 = rv.engine.lfo[1].next()
+        } else {
+            lfo0 = rv.engine.lfo[0].value()
+            lfo1 = rv.engine.lfo[1].value()
+        }
+        let wp = rv.engine.write_ptr
+        let acc = 0.0
+        let prev = 0.0
+        let wet = 0.0
+        let apout = 0.0
+
+        // Interpolate(ap1, 10, LFO_1, 80, 1.0f)
+        {
+            let offset = 10.0 + 80.0 * lfo0
+            let oi = offset.to_i32()
+            let of = offset - oi.to_f32()
+            let a = decompress16(rv.engine.buffer[((wp + oi + b_ap1) & mask).to_u64()])
+            let b = decompress16(rv.engine.buffer[((wp + oi + b_ap1 + 1) & mask).to_u64()])
+            let x = a + (b - a) * of
+            prev = x
+            acc += x * 1.0
+        }
+        // Write(ap1, 100, 0.0f)
+        rv.engine.buffer[((wp + b_ap1 + 100) & mask).to_u64()] = compress16(acc)
+        acc *= 0.0
+
+        acc += (left[i] + right[i]) * gain
+
+        // 4 allpass diffusers
+        {
+            let r = decompress16(rv.engine.buffer[((wp + b_ap1 + l_ap1 - 1) & mask).to_u64()])
+            prev = r
+            acc += r * kap
+            rv.engine.buffer[((wp + b_ap1) & mask).to_u64()] = compress16(acc)
+            acc *= -kap
+            acc += prev
+        }
+        {
+            let r = decompress16(rv.engine.buffer[((wp + b_ap2 + l_ap2 - 1) & mask).to_u64()])
+            prev = r
+            acc += r * kap
+            rv.engine.buffer[((wp + b_ap2) & mask).to_u64()] = compress16(acc)
+            acc *= -kap
+            acc += prev
+        }
+        {
+            let r = decompress16(rv.engine.buffer[((wp + b_ap3 + l_ap3 - 1) & mask).to_u64()])
+            prev = r
+            acc += r * kap
+            rv.engine.buffer[((wp + b_ap3) & mask).to_u64()] = compress16(acc)
+            acc *= -kap
+            acc += prev
+        }
+        {
+            let r = decompress16(rv.engine.buffer[((wp + b_ap4 + l_ap4 - 1) & mask).to_u64()])
+            prev = r
+            acc += r * kap
+            rv.engine.buffer[((wp + b_ap4) & mask).to_u64()] = compress16(acc)
+            acc *= -kap
+            acc += prev
+        }
+        apout = acc
+
+        // main loop left
+        acc = apout
+        {
+            let offset = 6211.0 + 100.0 * lfo1
+            let oi = offset.to_i32()
+            let of = offset - oi.to_f32()
+            let a = decompress16(rv.engine.buffer[((wp + oi + b_del2) & mask).to_u64()])
+            let b = decompress16(rv.engine.buffer[((wp + oi + b_del2 + 1) & mask).to_u64()])
+            let x = a + (b - a) * of
+            prev = x
+            acc += x * krt
+        }
+        lp_1 += klp * (acc - lp_1)
+        acc = lp_1
+        {
+            let r = decompress16(rv.engine.buffer[((wp + b_dap1a + l_dap1a - 1) & mask).to_u64()])
+            prev = r
+            acc += r * (-kap)
+            rv.engine.buffer[((wp + b_dap1a) & mask).to_u64()] = compress16(acc)
+            acc *= kap
+            acc += prev
+        }
+        {
+            let r = decompress16(rv.engine.buffer[((wp + b_dap1b + l_dap1b - 1) & mask).to_u64()])
+            prev = r
+            acc += r * kap
+            rv.engine.buffer[((wp + b_dap1b) & mask).to_u64()] = compress16(acc)
+            acc *= -kap
+            acc += prev
+        }
+        rv.engine.buffer[((wp + b_del1) & mask).to_u64()] = compress16(acc)
+        acc *= 2.0
+        wet = acc
+        acc = 0.0
+        left[i] += (wet - left[i]) * amount
+
+        // main loop right
+        acc = apout
+        {
+            let r = decompress16(rv.engine.buffer[((wp + b_del1 + l_del1 - 1) & mask).to_u64()])
+            prev = r
+            acc += r * krt
+        }
+        lp_2 += klp * (acc - lp_2)
+        acc = lp_2
+        {
+            let r = decompress16(rv.engine.buffer[((wp + b_dap2a + l_dap2a - 1) & mask).to_u64()])
+            prev = r
+            acc += r * kap
+            rv.engine.buffer[((wp + b_dap2a) & mask).to_u64()] = compress16(acc)
+            acc *= -kap
+            acc += prev
+        }
+        {
+            let r = decompress16(rv.engine.buffer[((wp + b_dap2b + l_dap2b - 1) & mask).to_u64()])
+            prev = r
+            acc += r * (-kap)
+            rv.engine.buffer[((wp + b_dap2b) & mask).to_u64()] = compress16(acc)
+            acc *= kap
+            acc += prev
+        }
+        rv.engine.buffer[((wp + b_del2) & mask).to_u64()] = compress16(acc)
+        acc *= 2.0
+        wet = acc
+        acc = 0.0
+        right[i] += (wet - right[i]) * amount
+    }
+    rv.lp_decay_1 = lp_1
+    rv.lp_decay_2 = lp_2
+}
+
+// -------------------------------------------------------------------- voice
+const VOICE_CHORDS: [[f32; 5]; 11] = [
+    [0.0, -12.0, 0.0, 0.01, 12.0],
+    [0.0, -12.0, 3.0, 7.0, 10.0],
+    [0.0, -12.0, 3.0, 7.0, 12.0],
+    [0.0, -12.0, 3.0, 7.0, 14.0],
+    [0.0, -12.0, 3.0, 7.0, 17.0],
+    [0.0, -12.0, 7.0, 12.0, 19.0],
+    [0.0, -12.0, 4.0, 7.0, 17.0],
+    [0.0, -12.0, 4.0, 7.0, 14.0],
+    [0.0, -12.0, 4.0, 7.0, 12.0],
+    [0.0, -12.0, 4.0, 7.0, 11.0],
+    [0.0, -12.0, 5.0, 7.0, 12.0],
+]
+
+pub struct Voice {
+    envelope: MultistageEnv,
+    tube: Tube,
+    bow: Exciter,
+    blow: Exciter,
+    strike: Exciter,
+    diffuser: Diffuser,
+    resonator: Resonator,
+    string: [StringVoice; 5],
+    dc_blocker: Dc,
+    strength: f32,
+    envelope_value: f32,
+    exciter_level: f32,
+    previous_gate: i32,
+    resonator_model: i32,
+    chord_index: f32,
+}
+
+pub fn Voice.new() -> Voice {
+    let v = Voice {
+        envelope: MultistageEnv.new(),
+        tube: Tube.new(),
+        bow: Exciter.new(),
+        blow: Exciter.new(),
+        strike: Exciter.new(),
+        diffuser: Diffuser.new(),
+        resonator: Resonator.new(),
+        string: [
+            StringVoice.new(1), StringVoice.new(1), StringVoice.new(1),
+            StringVoice.new(1), StringVoice.new(1),
+        ],
+        dc_blocker: Dc.new(1.0 - 10.0 / K_SAMPLE_RATE),
+        strength: 0.0,
+        envelope_value: 0.0,
+        exciter_level: 0.0,
+        previous_gate: 0,
+        resonator_model: RESONATOR_MODEL_MODAL,
+        chord_index: 0.0,
+    }
+    v
+}
+
+pub fn Voice.init(mut v: Voice) {
+    v.envelope.init()
+    v.bow.init()
+    v.blow.init()
+    v.strike.init()
+    v.diffuser.init()
+    v.tube.init()
+    v.reset_resonator()
+    v.bow.model = EXCITER_MODEL_FLOW
+    v.bow.parameter = 0.7
+    v.bow.timbre = 0.5
+    v.blow.model = EXCITER_MODEL_NOISE
+    v.envelope.set_adsr(0.5, 0.5, 0.5, 0.5)
+    v.previous_gate = 0
+    v.strength = 0.0
+    v.exciter_level = 0.0
+    v.envelope_value = 0.0
+    v.chord_index = 0.0
+    v.resonator_model = RESONATOR_MODEL_MODAL
+}
+
+fn Voice.reset_resonator(mut v: Voice) {
+    v.resonator.init()
+    for i in 0..K_NUM_STRINGS { v.string[i].init(1) }
+    v.dc_blocker.init(1.0 - 10.0 / K_SAMPLE_RATE)
+    v.resonator.resolution = 52
+}
+
+fn Voice.gate_flags(mut v: Voice, gate_in: i32) -> u8 {
+    let flags: u8 = 0
+    if gate_in != 0 {
+        if v.previous_gate == 0 { flags |= EXCITER_FLAG_RISING_EDGE }
+        flags |= EXCITER_FLAG_GATE
+    } else if v.previous_gate != 0 {
+        flags = EXCITER_FLAG_FALLING_EDGE
+    }
+    v.previous_gate = gate_in
+    flags
+}
+
+fn Voice.process(
+    mut v: Voice,
+    patch: Patch,
+    mut rng: Rng,
+    frequency: f32,
+    strength_in: f32,
+    gate_in: i32,
+    blow_in: [f32],
+    strike_in: [f32],
+    mut raw: [f32],
+    mut center: [f32],
+    mut sides: [f32],
+    size: u64,
+) {
+    let flags = v.gate_flags(gate_in)
+
+    let envelope_gain = 1.0
+    if patch.exciter_envelope_shape < 0.4 {
+        let a = patch.exciter_envelope_shape * 0.75 + 0.15
+        let dr = a * 1.8
+        v.envelope.set_adsr(a, dr, 0.0, dr)
+        envelope_gain = 5.0 - patch.exciter_envelope_shape * 10.0
+    } else if patch.exciter_envelope_shape < 0.6 {
+        let s = (patch.exciter_envelope_shape - 0.4) * 5.0
+        v.envelope.set_adsr(0.45, 0.81, s, 0.81)
+    } else {
+        let a = (1.0 - patch.exciter_envelope_shape) * 0.75 + 0.15
+        let dr = a * 1.8
+        v.envelope.set_adsr(a, dr, 1.0, dr)
+    }
+    let envelope_value = env_process(mut v.envelope, flags) * envelope_gain
+    let envelope_increment = (envelope_value - v.envelope_value) / size.to_f32()
+
+    let brightness_factor = 0.4 + 0.6 * patch.resonator_brightness
+    v.bow.timbre = patch.exciter_bow_timbre * brightness_factor
+
+    v.blow.parameter = patch.exciter_blow_meta
+    v.blow.timbre = patch.exciter_blow_timbre
+    v.blow.signature = patch.exciter_signature
+
+    let strike_meta = patch.exciter_strike_meta
+    exciter_set_meta(
+        mut v.strike,
+        if strike_meta <= 0.4 { strike_meta * 0.625 } else { strike_meta * 1.25 - 0.25 },
+        EXCITER_MODEL_SAMPLE_PLAYER,
+        EXCITER_MODEL_PARTICLES,
+    )
+    v.strike.timbre = patch.exciter_strike_timbre
+    v.strike.signature = patch.exciter_signature
+
+    let bow_buffer: [f32; 16] = [0.0; 16]
+    let bow_strength_buffer: [f32; 16] = [0.0; 16]
+    let blow_buffer: [f32; 16] = [0.0; 16]
+    let strike_buffer: [f32; 16] = [0.0; 16]
+
+    exciter_process(mut v.bow, mut rng, flags, mut bow_buffer, size)
+
+    let blow_level = patch.exciter_blow_level * 1.5
+    let tube_level = if blow_level > 1.0 { (blow_level - 1.0) * 2.0 } else { 0.0 }
+    blow_level = if blow_level < 1.0 { blow_level * 0.4 } else { 0.4 }
+    exciter_process(mut v.blow, mut rng, flags, mut blow_buffer, size)
+    tube_process(
+        mut v.tube, frequency, envelope_value, patch.resonator_damping,
+        tube_level, mut blow_buffer, tube_level * 0.5, size,
+    )
+
+    for i in 0..size {
+        blow_buffer[i] = blow_buffer[i] * blow_level + blow_in[i]
+    }
+    v.diffuser.process(mut blow_buffer, size)
+    exciter_process(mut v.strike, mut rng, flags, mut strike_buffer, size)
+
+    let strike_level = patch.exciter_strike_level * 1.25
+    let strike_bleed = if strike_level > 1.0 { (strike_level - 1.0) * 2.0 } else { 0.0 }
+    strike_level = if strike_level < 1.0 { strike_level } else { 1.0 }
+    strike_level *= 1.5
+
+    let strength = strength_in * 256.0
+    let strength_increment = (strength - v.strength) / size.to_f32()
+
+    for i in 0..size {
+        v.strength += strength_increment
+        v.envelope_value += envelope_increment
+        let input_sample = 0.0
+        let e = v.envelope_value
+        let strength_lut = v.strength
+        if strength_lut < 0.0 { strength_lut = 0.0 }
+        if strength_lut > 256.0 { strength_lut = 256.0 }
+        let strength_integral = strength_lut.to_i32()
+        let strength_fractional = strength_lut - strength_integral.to_f32()
+        let accent = lut_accent_gain_coarse[strength_integral.to_u64()] *
+            lut_accent_gain_fine[(256.0 * strength_fractional).to_i32().to_u64()]
+        bow_strength_buffer[i] = e * patch.exciter_bow_level
+
+        strike_buffer[i] *= accent
+        e *= accent
+
+        input_sample += bow_buffer[i] * bow_strength_buffer[i] * 0.125 * accent
+        input_sample += blow_buffer[i] * e
+        input_sample += strike_buffer[i] * strike_level
+        input_sample += strike_in[i]
+        raw[i] = input_sample * 0.5
+    }
+
+    for i in 0..size {
+        let error = raw[i] * raw[i] - v.exciter_level
+        v.exciter_level += error * (if error > 0.0 { 0.5 } else { 0.001 })
+    }
+
+    let damping = patch.resonator_damping
+    damping -= v.strike.damping * strike_level * 0.125
+    damping -= (1.0 - bow_strength_buffer[0]) * patch.exciter_bow_level * 0.0625
+    if damping <= 0.0 { damping = 0.0 }
+
+    if v.resonator_model == RESONATOR_MODEL_MODAL {
+        v.resonator.frequency = frequency
+        v.resonator.geometry = patch.resonator_geometry
+        v.resonator.brightness = patch.resonator_brightness
+        v.resonator.position = patch.resonator_position
+        v.resonator.damping = damping
+        v.resonator.modulation_frequency = patch.resonator_modulation_frequency
+        v.resonator.modulation_offset = patch.resonator_modulation_offset
+        v.resonator.process(bow_strength_buffer, raw, mut center, mut sides, size)
+    } else {
+        let num_notes = if v.resonator_model == RESONATOR_MODEL_STRING { 1 } else { K_NUM_STRINGS }
+        let normalization = 1.0 / num_notes.to_f32()
+        v.dc_blocker.process(mut raw, size.to_i32())
+        for i in 0..size { raw[i] *= normalization }
+
+        let chord = patch.resonator_geometry * 10.0
+        let hysteresis = if chord > v.chord_index { -0.1 } else { 0.1 }
+        let ci = (chord + hysteresis + 0.5).to_i32()
+        if ci < 0 { ci = 0 }
+        if ci > 10 { ci = 10 }
+        v.chord_index = ci.to_f32()
+
+        for i in 0..size {
+            center[i] = 0.0
+            sides[i] = 0.0
+        }
+        for j in 0..num_notes {
+            let transpose = VOICE_CHORDS[ci.to_u64()][j]
+            v.string[j].set_frequency(frequency * semitones_to_ratio(transpose))
+            v.string[j].set_brightness(patch.resonator_brightness)
+            v.string[j].set_position(patch.resonator_position)
+            v.string[j].set_damping(damping)
+            if num_notes == 1 {
+                v.string[j].set_dispersion(patch.resonator_geometry)
+            } else {
+                let b = patch.resonator_brightness
+                v.string[j].set_dispersion(if b < 0.5 { 0.0 } else { (b - 0.5) * -0.4 })
+            }
+            v.string[j].process(mut rng, raw, mut center, mut sides, size)
+        }
+        for i in 0..size {
+            let left = center[i]
+            let right = sides[i]
+            center[i] = left - right
+            sides[i] = left + right
+        }
+    }
+
+    for i in 0..size {
+        center[i] += strike_bleed * strike_buffer[i]
+    }
+}
+
+// --------------------------------------------------------------------- part
+pub struct Engine {
+    pub patch: Patch,
+    voice: Voice,
+    panic_flag: i32,
+    bypass: i32,
+    note: f32,
+    scaled_exciter_level: f32,
+    scaled_resonator_level: f32,
+    resonator_level: f32,
+    reverb: Reverb,
+    resonator_model: i32,
+    rng: Rng,
+}
+
+pub fn Engine.new() -> Engine {
+    let e = Engine {
+        patch: Patch {
+            exciter_envelope_shape: 0.0,
+            exciter_bow_level: 0.0,
+            exciter_bow_timbre: 0.0,
+            exciter_blow_level: 0.0,
+            exciter_blow_meta: 0.0,
+            exciter_blow_timbre: 0.0,
+            exciter_strike_level: 0.0,
+            exciter_strike_meta: 0.0,
+            exciter_strike_timbre: 0.0,
+            exciter_signature: 0.0,
+            resonator_geometry: 0.0,
+            resonator_brightness: 0.0,
+            resonator_damping: 0.0,
+            resonator_position: 0.0,
+            resonator_modulation_frequency: 0.0,
+            resonator_modulation_offset: 0.0,
+            reverb_diffusion: 0.0,
+            reverb_lp: 0.0,
+            space: 0.0,
+            modulation_frequency: 0.0,
+        },
+        voice: Voice.new(),
+        panic_flag: 0,
+        bypass: 0,
+        note: 69.0,
+        scaled_exciter_level: 0.0,
+        scaled_resonator_level: 0.0,
+        resonator_level: 0.0,
+        reverb: Reverb.new(),
+        resonator_model: RESONATOR_MODEL_MODAL,
+        rng: Rng.new(),
+    }
+    e
+}
+
+pub fn Engine.init(mut e: Engine) {
+    e.patch = Patch {
+        exciter_envelope_shape: 1.0,
+        exciter_bow_level: 0.0,
+        exciter_bow_timbre: 0.5,
+        exciter_blow_level: 0.0,
+        exciter_blow_meta: 0.5,
+        exciter_blow_timbre: 0.5,
+        exciter_strike_level: 0.8,
+        exciter_strike_meta: 0.5,
+        exciter_strike_timbre: 0.5,
+        exciter_signature: 0.0,
+        resonator_geometry: 0.2,
+        resonator_brightness: 0.5,
+        resonator_damping: 0.25,
+        resonator_position: 0.3,
+        resonator_modulation_frequency: 0.5 / K_SAMPLE_RATE,
+        resonator_modulation_offset: 0.1,
+        reverb_diffusion: 0.625,
+        reverb_lp: 0.7,
+        space: 0.5,
+        modulation_frequency: 0.0,
+    }
+    e.note = 69.0
+    e.voice.init()
+    e.reverb.init()
+    e.scaled_exciter_level = 0.0
+    e.scaled_resonator_level = 0.0
+    e.resonator_level = 0.0
+    e.panic_flag = 0
+    e.bypass = 0
+    e.resonator_model = RESONATOR_MODEL_MODAL
+    e.rng = Rng.new()
+}
+
+fn bad_float(x: f32) -> bool {
+    (x.to_bits() & 0x7f800000) == 0x7f800000
+}
+
+pub fn Engine.set_resonator_model(mut e: Engine, model: i32) { e.resonator_model = model }
+pub fn Engine.resonator_model(this: Engine) -> i32 { this.resonator_model }
+pub fn Engine.panic(mut e: Engine) { e.panic_flag = 1 }
+pub fn Engine.retrigger(mut e: Engine) { e.voice.previous_gate = 0 }
+pub fn Engine.set_bypass(mut e: Engine, bypass: i32) { e.bypass = bypass }
+
+pub fn Engine.process(
+    mut e: Engine,
+    ps: PerformanceState,
+    blow_in: [f32],
+    strike_in: [f32],
+    mut main_out: [f32],
+    mut aux_out: [f32],
+    size: u64,
+) {
+    if e.bypass != 0 || e.panic_flag != 0 {
+        if e.panic_flag != 0 {
+            let saved = e.patch
+            let model = e.resonator_model
+            e.init()
+            e.patch = saved
+            e.resonator_model = model
+            e.resonator_level = 0.0
+            e.panic_flag = 0
+            for i in 0..size {
+                aux_out[i] = 0.0
+                main_out[i] = 0.0
+            }
+        } else {
+            for i in 0..size {
+                aux_out[i] = blow_in[i]
+                main_out[i] = strike_in[i]
+            }
+        }
+        return
+    }
+
+    e.note = ps.note
+    for i in 0..size {
+        main_out[i] = 0.0
+        aux_out[i] = 0.0
+    }
+
+    let space = if e.patch.space >= 1.0 { 1.0 } else { e.patch.space }
+    let raw_gain = if space <= 0.05 {
+        1.0
+    } else if space <= 0.1 {
+        2.0 - space * 20.0
+    } else {
+        0.0
+    }
+    space = if space >= 0.1 { space - 0.1 } else { 0.0 }
+    let spread = if space <= 0.7 { space } else { 0.7 }
+    let reverb_amount = if space >= 0.5 { 1.0 * (space - 0.5) } else { 0.0 }
+    let reverb_time = 0.35 + 1.2 * reverb_amount
+
+    let midi_pitch = e.note + ps.modulation
+    let pitch = ((midi_pitch + 48.0) * 256.0).to_i32()
+    if pitch < 0 {
+        pitch = 0
+    } else if pitch >= 65535 {
+        pitch = 65535
+    }
+    e.voice.resonator_model = e.resonator_model
+    let frequency = lut_midi_to_f_high[(pitch >> 8).to_u64()] * lut_midi_to_f_low[(pitch & 0xff).to_u64()]
+    let patch = e.patch
+    let rng = e.rng
+    let raw_buffer: [f32; 16] = [0.0; 16]
+    let center_buffer: [f32; 16] = [0.0; 16]
+    let sides_buffer: [f32; 16] = [0.0; 16]
+    v_process_helper(
+        mut e.voice, patch, mut rng, frequency, ps.strength, ps.gate,
+        blow_in, strike_in, mut raw_buffer, mut center_buffer, mut sides_buffer, size,
+    )
+    e.rng = rng
+
+    for j in 0..size {
+        let side = sides_buffer[j] * spread
+        let r = center_buffer[j] - side
+        let l = center_buffer[j] + side
+        main_out[j] += r
+        aux_out[j] += l + (raw_buffer[j] - l) * raw_gain
+    }
+
+    for i in 0..size {
+        main_out[i] = soft_limit(main_out[i])
+        aux_out[i] = soft_limit(aux_out[i])
+    }
+
+    let exciter_level = e.voice.exciter_level
+    let resonator_level = e.resonator_level
+    let bad = false
+    for i in 0..size {
+        if bad_float(main_out[i]) || bad_float(aux_out[i]) { bad = true }
+        let error = main_out[i] * main_out[i] - resonator_level
+        resonator_level += error * (if error > 0.0 { 0.05 } else { 0.0005 })
+    }
+    e.resonator_level = resonator_level
+    if bad_float(resonator_level) || resonator_level >= 200.0 || bad {
+        e.panic_flag = 1
+        for i in 0..size {
+            main_out[i] = 0.0
+            aux_out[i] = 0.0
+        }
+        return
+    }
+
+    exciter_level *= 16.0
+    e.scaled_exciter_level = if exciter_level > 0.1 { 1.0 } else { exciter_level }
+    resonator_level *= 16.0
+    e.scaled_resonator_level = if resonator_level < 1.0 { resonator_level } else { 1.0 }
+
+    e.reverb.amount = reverb_amount
+    e.reverb.diffusion = patch.reverb_diffusion
+    let freeze = patch.space >= 1.75
+    if freeze {
+        e.reverb.reverb_time = 1.0
+        e.reverb.input_gain = 0.0
+        e.reverb.lp = 1.0
+    } else {
+        e.reverb.reverb_time = reverb_time
+        e.reverb.input_gain = 0.2
+        e.reverb.lp = patch.reverb_lp
+    }
+    e.reverb.process(mut main_out, mut aux_out, size)
+    for i in 0..size {
+        if bad_float(main_out[i]) || bad_float(aux_out[i]) {
+            e.panic_flag = 1
+            for j in 0..size {
+                main_out[j] = 0.0
+                aux_out[j] = 0.0
+            }
+            return
+        }
+    }
+}
+
+fn v_process_helper(
+    mut v: Voice,
+    patch: Patch,
+    mut rng: Rng,
+    frequency: f32,
+    strength: f32,
+    gate: i32,
+    blow_in: [f32],
+    strike_in: [f32],
+    mut raw: [f32],
+    mut center: [f32],
+    mut sides: [f32],
+    size: u64,
+) {
+    v.process(patch, mut rng, frequency, strength, gate, blow_in, strike_in, mut raw, mut center, mut sides, size)
+}
+
+@overflow(wrap)
+pub fn Engine.seed(mut e: Engine, seed: u32) {
+    let signature: u32 = 0xf0cacc1a ^ seed
+    signature = signature.wrapping_mul(1664525) + 1013904223
+    let x = (signature & 7).to_f32() / 8.0
+    signature >>= 3
+    e.patch.resonator_modulation_frequency = (0.4 + 0.8 * x) / K_SAMPLE_RATE
+    x = (signature & 7).to_f32() / 8.0
+    signature >>= 3
+    e.patch.resonator_modulation_offset = 0.05 + 0.1 * x
+    x = (signature & 7).to_f32() / 8.0
+    signature >>= 3
+    e.patch.reverb_diffusion = 0.55 + 0.15 * x
+    x = (signature & 7).to_f32() / 8.0
+    signature >>= 3
+    e.patch.reverb_lp = 0.7 + 0.2 * x
+    x = (signature & 7).to_f32() / 8.0
+    signature >>= 3
+    e.patch.exciter_signature = x
+}
+
+pub fn Engine.exciter_level(this: Engine) -> f32 { this.scaled_exciter_level }
+pub fn Engine.resonator_level(this: Engine) -> f32 { this.scaled_resonator_level }
+pub fn Engine.raw_resonator_level(this: Engine) -> f32 { this.resonator_level }
+
+pub fn Engine.panic_reset(mut e: Engine) {
+    e.panic_flag = 0
+}
