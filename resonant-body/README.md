@@ -94,6 +94,20 @@ The source in this folder:
   `more.png` — the six device pages
 - `screenshots/editor.png` — Editor view with all 23 parameters and groups
 - `demo/demo.wav` — rendered demo from the firmware
+- `demo/resonant_body_ambient_vhs.mp4` — **latest demo video** (60 s, 1280×720,
+  H.264/AAC): ambient render with VHS treatment
+- `demo/resonant_body_autopilot.mp4` — song/autopilot render (56 s,
+  1280×720, H.264/AAC)
+
+### Demo video
+
+[![RESONANT BODY — ambient VHS demo (60 s)](screenshots/stage.png)](demo/resonant_body_ambient_vhs.mp4)
+
+[▶ Play `resonant_body_ambient_vhs.mp4`](demo/resonant_body_ambient_vhs.mp4) — 60 s, 1280×720, H.264/AAC,
+ambient render with VHS treatment.
+
+Also: [▶ `resonant_body_autopilot.mp4`](demo/resonant_body_autopilot.mp4) — 56 s, 1280×720,
+song/autopilot render of the stage and score.
 
 ## Release
 
